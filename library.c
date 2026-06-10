@@ -78,6 +78,17 @@ static int redis_phpser_signed(void) {
 
 #include <ext/hash/php_hash.h>
 
+/* Keep the bundled parser's symbols private to this extension. */
+#ifdef __GNUC__
+#pragma GCC visibility push(hidden)
+#endif
+#define FFC_IMPL
+#define FFC_DEBUG 0
+#include "ffc.h"
+#ifdef __GNUC__
+#pragma GCC visibility pop
+#endif
+
 #define UNSERIALIZE_NONE 0
 #define UNSERIALIZE_KEYS 1
 #define UNSERIALIZE_VALS 2
@@ -1134,21 +1145,33 @@ redis_pool_spprintf(const RedisSock *redis_sock, const char *fmt, ...) {
     return str.s;
 }
 
+/* Keep atof's whitespace and sign handling while parsing '.' in every locale. */
+double redis_parse_double(const char *str, size_t len)
+{
+    const ffc_parse_options options = {
+        FFC_PRESET_GENERAL | FFC_FORMAT_FLAG_ALLOW_LEADING_PLUS |
+            FFC_FORMAT_FLAG_SKIP_WHITE_SPACE,
+        '.'
+    };
+    double value = 0.0;
+
+    ffc_from_chars_double_options(str, str + len, &value, options);
+    return value;
+}
+
 PHP_REDIS_API int
 redis_bulk_double_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
                            zval *z_tab, RedisCmdCtx ctx)
 {
-
     char *response;
     int response_len;
-    double ret;
 
     if ((response = redis_sock_read(redis_sock, &response_len)) == NULL) {
         REDIS_RESPONSE_ERROR(redis_sock, z_tab);
         return FAILURE;
     }
 
-    ret = atof(response);
+    const double ret = redis_parse_double(response, response_len);
     efree(response);
     if (redis_sock_is_atomic(redis_sock)) {
         RETVAL_DOUBLE(ret);
@@ -1735,7 +1758,7 @@ static void array_zip_values_and_scores(const RedisSock *redis_sock, zval *z_tab
             if (decode == SCORE_DECODE_INT && ZSTR_LEN(val) > 0) {
                 ZVAL_LONG(&zele, atoi(ZSTR_VAL(val)));
             } else if (decode == SCORE_DECODE_DOUBLE) {
-                ZVAL_DOUBLE(&zele, atof(ZSTR_VAL(val)));
+                ZVAL_DOUBLE(&zele, redis_parse_double(ZSTR_VAL(val), ZSTR_LEN(val)));
             } else {
                 ZVAL_ZVAL(&zele, zv, 1, 0);
             }
@@ -4008,7 +4031,7 @@ redis_mbulk_reply_double(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
                 add_next_index_bool(&z_multi_result, 0);
                 continue;
             }
-            add_next_index_double(&z_multi_result, atof(line));
+            add_next_index_double(&z_multi_result, redis_parse_double(line, len));
             efree(line);
         }
     }

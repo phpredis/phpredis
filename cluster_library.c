@@ -1979,7 +1979,7 @@ PHP_REDIS_API void cluster_dbl_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *
     }
 
     // Convert to double, free response
-    const double dbl = atof(resp);
+    const double dbl = redis_parse_double(resp, c->reply_len);
     efree(resp);
 
     CLUSTER_RETURN_DOUBLE(c, dbl);
@@ -3251,7 +3251,7 @@ static int mbulk_resp_loop_dbl(RedisSock *redis_sock, zval *z_result,
     while (count--) {
         line = redis_sock_read(redis_sock, &line_len);
         if (line != NULL) {
-            add_next_index_double(z_result, atof(line));
+            add_next_index_double(z_result, redis_parse_double(line, line_len));
             efree(line);
         } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
@@ -3380,7 +3380,8 @@ static int mbulk_resp_loop_zipdbl(RedisSock *redis_sock, zval *z_result,
                 redis_unpack(redis_sock,key,key_len, z);
                 zend_string *tmp;
                 const zend_string *zstr = zval_get_tmp_string(z, &tmp);
-                add_assoc_double_ex(z_result, ZSTR_VAL(zstr), ZSTR_LEN(zstr), atof(line));
+                add_assoc_double_ex(z_result, ZSTR_VAL(zstr),
+                                    ZSTR_LEN(zstr), redis_parse_double(line, line_len));
                 zend_tmp_string_release(tmp);
                 zval_ptr_dtor_nogc(z);
 
