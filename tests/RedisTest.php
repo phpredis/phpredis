@@ -4089,6 +4089,37 @@ class Redis_Test extends TestSuite {
         $this->assertEquals(['a', 'b', 'c'], $this->redis->zRange('{zkey}dst', 0, -1));
     }
 
+    public function testDoubleReplies() {
+        if (get_class($this->redis) !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis RESP2 reply parsing');
+
+        // Simulate a reply so Redis can't normalize the decimal strings.
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        [$host, $port] = explode(':', stream_socket_get_name($server, false));
+        $client = new Redis();
+        $this->assertTrue($client->connect($host, (int)$port, 1, null, 0, 1));
+        $peer = stream_socket_accept($server, 1);
+        $this->assertTrue(is_resource($peer));
+
+        $scores = [
+            '+inf' => INF,
+            '-inf' => -INF,
+            ' +1.25e+2' => 125.0,
+            '5e-324' => 5e-324,
+            // Exactly halfway between 1 and the next double, then just above.
+            '1.00000000000000011102230246251565404236316680908203125' => 1.0,
+            '1.00000000000000011102230246251565404236316680908203126' => 1.0 + PHP_FLOAT_EPSILON,
+        ];
+        $members = array_keys($scores);
+        $reply = '*' . count($members) . "\r\n";
+        foreach ($members as $value)
+            $reply .= '$' . strlen($value) . "\r\n$value\r\n";
+
+        $this->assertEquals(strlen($reply), fwrite($peer, $reply));
+        $this->assertEquals(array_values($scores), $client->zMScore('key', ...$members));
+    }
+
     public function testzMscore() {
         // Only available since 6.2.0
         if (version_compare($this->version, '6.2.0') < 0)

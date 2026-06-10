@@ -27,6 +27,7 @@ typedef enum {
 fold_item* redis_add_reply_callback(RedisSock *redis_sock);
 void redis_free_fold_items(fold_item *items, size_t count);
 void redis_free_reply_callbacks(RedisSock *redis_sock);
+double redis_parse_double(const char *str, size_t len);
 
 /* Preserve RESP integers that do not fit in a 32-bit PHP integer. */
 static zend_always_inline void redis_zval_long_long(zval *zv, long long value) {
