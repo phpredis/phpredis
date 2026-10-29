@@ -824,7 +824,7 @@ redis_sock_read_multibulk_reply_zval(RedisSock *redis_sock, zval *z_tab)
     return z_tab;
 }
 
-/* Bulk lengths come from the server. Preallocate at most this much and grow
+/* Bulk lengths come from the server. Preallocate at most this much payload and grow
  * only as payload actually arrives, so a bogus length can't trigger an absurd
  * up-front allocation, which is a fatal error in the Zend allocator. */
 #define REDIS_BULK_PREALLOC_MAX (1 << 20)
@@ -865,13 +865,19 @@ redis_sock_read_bulk_payload(RedisSock *redis_sock, int bytes, zend_bool zstr)
 
     /* + 2 for \r\n */
     nbytes = bytes + 2;
-    capacity = MIN(nbytes, REDIS_BULK_PREALLOC_MAX);
+    /* Reserve CRLF space so power-of-two payloads don't need a final resize. */
+    capacity = MIN(bytes, REDIS_BULK_PREALLOC_MAX) + 2;
     data = redis_bulk_resize(&buf, capacity, zstr);
 
     /* Consume bulk string */
     while (offset < nbytes) {
         if (offset == capacity) {
-            capacity = MIN(nbytes, capacity * 2);
+            /* Work back from the final size to avoid a large intermediate copy. */
+            size_t next = nbytes;
+            while ((next + 3) / 4 > capacity) {
+                next = (next + 3) / 4;
+            }
+            capacity = next;
             data = redis_bulk_resize(&buf, capacity, zstr);
         }
 

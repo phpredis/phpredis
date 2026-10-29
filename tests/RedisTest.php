@@ -1274,6 +1274,39 @@ class Redis_Test extends TestSuite {
                             $this->redis->mget(array_keys($kvals)));
     }
 
+    public function testBulkReplyGrowth() {
+        $key = '{bulk-growth}:value';
+        $tail = '{bulk-growth}:tail';
+        $modes = [Redis::ATOMIC, Redis::MULTI];
+        if ($this->havePipeline()) $modes[] = Redis::PIPELINE;
+
+        $this->redis->set($tail, 'tail');
+        try {
+            foreach ([0, 1, 1048574, 1048575, 1048576, 1048577,
+                      4194303, 4194304, 4194305, 8388608, 16777216, 20971521] as $size)
+            {
+                $value = substr(str_repeat("\0\r\nx", intdiv($size + 3, 4)), 0, $size);
+                $this->redis->set($key, $value);
+
+                foreach ($modes as $mode) {
+                    if ($mode !== Redis::ATOMIC) $this->redis->multi($mode);
+                    $replies = [
+                        $this->redis->get($key),
+                        $this->redis->mget([$key]),
+                        $this->redis->eval('return redis.call("GET", KEYS[1])', [$key], 1),
+                        $this->redis->get($tail),
+                    ];
+                    if ($mode !== Redis::ATOMIC) $replies = $this->redis->exec();
+
+                    $this->assertEquals([$value, [$value], $value, 'tail'], $replies);
+                    unset($replies);
+                }
+            }
+        } finally {
+            $this->redis->del($key, $tail);
+        }
+    }
+
     public function testExpireMember() {
         if ( ! $this->is_keydb)
             $this->markTestSkipped();
