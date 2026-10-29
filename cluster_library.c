@@ -1917,10 +1917,10 @@ PHP_REDIS_API void cluster_bulk_raw_resp(INTERNAL_FUNCTION_PARAMETERS,
 }
 
 static int cluster_bulk_resp_to_zval(redisCluster *c, zval *zdst) {
-    char *resp;
+    zend_string *resp;
 
-    if (c->reply_type != TYPE_BULK ||
-        (resp = redis_sock_read_bulk_reply(c->cmd_sock, c->reply_len)) == NULL)
+    if (c->reply_type != TYPE_BULK || c->reply_len == -1 ||
+        (resp = redis_sock_read_bulk_zstr(c->cmd_sock, c->reply_len)) == NULL)
     {
         if (c->reply_type != TYPE_BULK)
             c->reply_len = 0;
@@ -1928,9 +1928,7 @@ static int cluster_bulk_resp_to_zval(redisCluster *c, zval *zdst) {
         return FAILURE;
     }
 
-    redis_unpack(c->flags, resp, c->reply_len, zdst);
-
-    efree(resp);
+    redis_unpack_zstr(c->flags, resp, zdst);
 
     return SUCCESS;
 }
@@ -3294,19 +3292,18 @@ static int mbulk_resp_loop_raw(RedisSock *redis_sock, zval *z_result,
 static int mbulk_resp_loop(RedisSock *redis_sock, zval *z_result,
                            long long count, RedisCmdCtx ctx)
 {
-    char *line;
+    zend_string *line;
     int line_len;
 
     /* Iterate over the lines we have to process */
     while (count--) {
         /* Read our line */
-        line = redis_sock_read(redis_sock, &line_len);
+        line = redis_sock_read_zstr(redis_sock, &line_len, NULL);
 
         if (line != NULL) {
             zval z_unpacked;
-            redis_unpack(redis_sock, line, line_len, &z_unpacked);
+            redis_unpack_zstr(redis_sock, line, &z_unpacked);
             add_next_index_zval(z_result, &z_unpacked);
-            efree(line);
         } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
         } else {

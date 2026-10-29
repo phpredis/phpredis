@@ -371,27 +371,44 @@ redis_error_throw(const RedisSock *redis_sock)
     }
 }
 
-/* Parse the length following a RESP '$' or '*' type byte. Since a bad length
- * means we can't frame the rest of the stream, any malformed or out of range
- * value disconnects and throws. */
-static int
-redis_sock_parse_len(RedisSock *redis_sock, const char *str, const char *end,
-                     long long max, long long *len)
+static zend_never_inline int
+redis_sock_invalid_len(RedisSock *redis_sock)
 {
-    char *endptr;
-
-    errno = 0;
-    *len = strtoll(str, &endptr, 10);
-    if (endptr != str && endptr == end && errno != ERANGE &&
-        *len >= -1 && *len <= max)
-    {
-        return SUCCESS;
-    }
-
     redis_sock_disconnect(redis_sock, 1, 1);
     zend_throw_exception_ex(redis_exception_ce, 0,
         "protocol error, invalid reply length");
     return FAILURE;
+}
+
+/* Parse the length following a RESP '$' or '*' type byte, which is either -1
+ * or a run of decimal digits no greater than max (<= INT_MAX, so the
+ * accumulator can't overflow). Since a bad length means we can't frame the
+ * rest of the stream, anything else disconnects and throws. */
+static zend_always_inline int
+redis_sock_parse_len(RedisSock *redis_sock, const char *str, const char *end,
+                     long long max, long long *len)
+{
+    const char *p = str;
+    long long n = 0;
+
+    if (end - str == 2 && p[0] == '-' && p[1] == '1') {
+        *len = -1;
+        return SUCCESS;
+    }
+
+    for (; *p >= '0' && *p <= '9'; p++) {
+        n = n * 10 + (*p - '0');
+        if (n > max) {
+            return redis_sock_invalid_len(redis_sock);
+        }
+    }
+
+    if (p == str || p != end) {
+        return redis_sock_invalid_len(redis_sock);
+    }
+
+    *len = n;
+    return SUCCESS;
 }
 
 static int
@@ -848,6 +865,8 @@ static zend_always_inline void *
 redis_sock_read_bulk_payload(RedisSock *redis_sock, int bytes, zend_bool zstr)
 {
     size_t offset = 0, capacity, nbytes;
+    php_stream *stream;
+    zend_bool unbuffer;
     void *buf = NULL;
     char *data;
     ssize_t got;
@@ -869,6 +888,17 @@ redis_sock_read_bulk_payload(RedisSock *redis_sock, int bytes, zend_bool zstr)
     capacity = MIN(bytes, REDIS_BULK_PREALLOC_MAX) + 2;
     data = redis_bulk_resize(&buf, capacity, zstr);
 
+    /* PHP streams read sockets one chunk at a time through their own buffer.
+     * For large payloads, drain that buffer and then read straight into ours,
+     * saving a syscall and a memcpy per chunk. We never read past the CRLF,
+     * so nothing is lost when buffering is restored. */
+    stream = redis_sock->stream;
+    unbuffer = nbytes > stream->chunk_size &&
+               !(stream->flags & PHP_STREAM_FLAG_NO_BUFFER);
+    if (unbuffer) {
+        stream->flags |= PHP_STREAM_FLAG_NO_BUFFER;
+    }
+
     /* Consume bulk string */
     while (offset < nbytes) {
         if (offset == capacity) {
@@ -886,6 +916,10 @@ redis_sock_read_bulk_payload(RedisSock *redis_sock, int bytes, zend_bool zstr)
             break;
 
         offset += got;
+    }
+
+    if (unbuffer) {
+        stream->flags &= ~PHP_STREAM_FLAG_NO_BUFFER;
     }
 
     if (offset < nbytes) {
@@ -3093,10 +3127,10 @@ redis_1_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 }
 
 static int redis_bulk_resp_to_zval(RedisSock *redis_sock, zval *zdst, int *dstlen) {
-    char *resp;
+    zend_string *resp;
     int len;
 
-    resp = redis_sock_read(redis_sock, &len);
+    resp = redis_sock_read_zstr(redis_sock, &len, NULL);
     if (dstlen) *dstlen = len;
 
     if (resp == NULL) {
@@ -3104,9 +3138,8 @@ static int redis_bulk_resp_to_zval(RedisSock *redis_sock, zval *zdst, int *dstle
         return FAILURE;
     }
 
-    redis_unpack(redis_sock, resp, len, zdst);
+    redis_unpack_zstr(redis_sock, resp, zdst);
 
-    efree(resp);
     return SUCCESS;
 }
 
@@ -3989,29 +4022,29 @@ redis_mbulk_reply_double(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
  * avoiding the extra emalloc+memcpy a caller would otherwise pay to turn a
  * raw char* reply into a PHP string. The caller must have already handled the
  * null-bulk ($-1) case; bytes is the non-negative payload length. */
-static zend_string *
+PHP_REDIS_API zend_string *
 redis_sock_read_bulk_zstr(RedisSock *redis_sock, int bytes)
 {
     return redis_sock_read_bulk_payload(redis_sock, bytes, 1);
 }
 
-/* A zend_string-returning counterpart to redis_sock_read, used by the
- * multibulk loop so element strings can be moved into the result array with
- * no intermediate copy. Returns NULL for null/error replies, mirroring
- * redis_sock_read's NULL semantics. */
-static zend_string *
-redis_sock_read_zstr(RedisSock *redis_sock, REDIS_REPLY_TYPE *reply_type)
+/* A zend_string-returning counterpart to redis_sock_read, so replies can be
+ * moved into zvals with no intermediate copy. Returns NULL for null/error
+ * replies and sets *buf_len, mirroring redis_sock_read's semantics. */
+PHP_REDIS_API zend_string *
+redis_sock_read_zstr(RedisSock *redis_sock, int *buf_len, REDIS_REPLY_TYPE *reply_type)
 {
     char inbuf[4096];
     size_t len;
 
+    *buf_len = 0;
     if (redis_sock_gets(redis_sock, inbuf, sizeof(inbuf) - 1, &len) < 0 || len < 1) {
         return NULL;
     }
 
-    *reply_type = inbuf[0];
+    if (reply_type) *reply_type = inbuf[0];
 
-    switch (*reply_type) {
+    switch (inbuf[0]) {
         case '-':
             redis_sock_set_err(redis_sock, inbuf + 1, len - 1);
             redis_error_throw(redis_sock);
@@ -4020,12 +4053,11 @@ redis_sock_read_zstr(RedisSock *redis_sock, REDIS_REPLY_TYPE *reply_type)
             {
                 long long n;
 
-                if (redis_sock_parse_len(redis_sock, inbuf + 1, inbuf + len, INT_MAX - 2, &n) < 0 ||
-                    n == -1)
-                {
+                if (redis_sock_parse_len(redis_sock, inbuf + 1, inbuf + len, INT_MAX - 2, &n) < 0) {
                     return NULL;
                 }
-                return redis_sock_read_bulk_zstr(redis_sock, n);
+                *buf_len = n;
+                return n == -1 ? NULL : redis_sock_read_bulk_zstr(redis_sock, n);
             }
         case '*':
             /* For null multi-bulk replies (like timeouts from brpoplpush): */
@@ -4033,14 +4065,20 @@ redis_sock_read_zstr(RedisSock *redis_sock, REDIS_REPLY_TYPE *reply_type)
                 return NULL;
             }
             if (len > 1) {
+                *buf_len = len;
                 return zend_string_init(inbuf, len, 0);
             }
             REDIS_FALLTHROUGH;
         case '+':
         case ':':
-            /* Materialize inline values without their RESP type byte. */
             if (len > 1) {
-                return zend_string_init(inbuf + 1, len - 1, 0);
+                /* The flat array reader takes the type byte separately. */
+                if (reply_type) {
+                    *buf_len = len - 1;
+                    return zend_string_init(inbuf + 1, len - 1, 0);
+                }
+                *buf_len = len;
+                return zend_string_init(inbuf, len, 0);
             }
             REDIS_FALLTHROUGH;
         default:
@@ -4062,16 +4100,10 @@ redis_mbulk_reply_loop(RedisSock *redis_sock, zval *z_tab, int count,
     REDIS_REPLY_TYPE reply_type;
     zval z_value;
     zend_string *zstr;
-    int i;
-
-    /* When neither a serializer nor compression is active, redis_unpack just
-     * copies the bytes into a new string, so we can move our zend_string into
-     * the array directly and skip the unpack entirely. */
-    const int repack = redis_sock->serializer != REDIS_SERIALIZER_NONE ||
-                       redis_sock->compression != REDIS_COMPRESSION_NONE;
+    int i, len;
 
     for (i = 0; i < count; ++i) {
-        if ((zstr = redis_sock_read_zstr(redis_sock, &reply_type)) == NULL) {
+        if ((zstr = redis_sock_read_zstr(redis_sock, &len, &reply_type)) == NULL) {
             add_next_index_bool(z_tab, 0);
             if (redis_sock_read_failed(redis_sock)) {
                 return FAILURE;
@@ -4088,9 +4120,8 @@ redis_mbulk_reply_loop(RedisSock *redis_sock, zval *z_tab, int count,
             (unserialize == UNSERIALIZE_VALS && i % 2 != 0)
         );
 
-        if (unwrap && repack && reply_type == TYPE_BULK) {
-            redis_unpack(redis_sock, ZSTR_VAL(zstr), ZSTR_LEN(zstr), &z_value);
-            zend_string_release(zstr);
+        if (unwrap && reply_type == TYPE_BULK) {
+            redis_unpack_zstr(redis_sock, zstr, &z_value);
         } else {
             ZVAL_STR(&z_value, zstr);
         }

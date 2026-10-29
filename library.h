@@ -78,6 +78,8 @@ PHP_REDIS_API int redis_sock_disconnect(RedisSock *redis_sock, int force, int is
 PHP_REDIS_API void redis_sock_set_read_timeout(RedisSock *redis_sock, double read_timeout);
 PHP_REDIS_API zval *redis_sock_read_multibulk_reply_zval(RedisSock *redis_sock, zval *z_tab);
 PHP_REDIS_API char *redis_sock_read_bulk_reply(RedisSock *redis_sock, int bytes);
+PHP_REDIS_API zend_string *redis_sock_read_bulk_zstr(RedisSock *redis_sock, int bytes);
+PHP_REDIS_API zend_string *redis_sock_read_zstr(RedisSock *redis_sock, int *buf_len, REDIS_REPLY_TYPE *reply_type);
 PHP_REDIS_API int redis_sock_read_multibulk_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, zval *_z_tab, RedisCmdCtx ctx);
 PHP_REDIS_API int redis_mbulk_reply_loop(RedisSock *redis_sock, zval *z_tab, int count, int unserialize);
 
@@ -298,6 +300,20 @@ static inline zend_bool redis_sock_read_failed(const RedisSock *redis_sock) {
 
 static inline void redis_array_init_reply(zval *z, long long count) {
     array_init_size(z, count > 0 ? MIN(count, REDIS_REPLY_PRESIZE_MAX) : 0);
+}
+
+/* Like redis_unpack, but consumes an owned zend_string. When there is nothing
+ * to unpack, redis_unpack would just copy the bytes, so move the string. */
+static inline void redis_unpack_zstr(const RedisSock *redis_sock, zend_string *zstr, zval *zdst) {
+    if (redis_sock->serializer == REDIS_SERIALIZER_NONE &&
+        redis_sock->compression == REDIS_COMPRESSION_NONE)
+    {
+        ZVAL_STR(zdst, zstr);
+        return;
+    }
+
+    redis_unpack(redis_sock, ZSTR_VAL(zstr), ZSTR_LEN(zstr), zdst);
+    zend_string_release(zstr);
 }
 
 static inline char *redis_sock_get_line(RedisSock *redis_sock, char *buf, size_t buf_size, size_t *nread) {
