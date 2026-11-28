@@ -7505,13 +7505,15 @@ class Redis_Test extends TestSuite {
         $client->close();
     }
 
-    /* A blocking read on $key must give up after a read timeout of 1 second */
+    /* The one-second read timeout must interrupt BLPOP. The old timeout in
+     * these tests is 60 seconds, so a stale timeout returns normally after
+     * 30 seconds and fails the exception assertion. Leave ample scheduling
+     * slack without imposing an elapsed-time bound on the PHP process. */
     protected function assertReadTimesOut($client, string $key) {
-        $startTime = microtime(true);
+        $this->assertTrue($client->setOption(Redis::OPT_MAX_RETRIES, 0));
         $this->assertThrowsMatch($client, function ($client) use ($key) {
-            $client->blPop([$key], 4);
+            $client->blPop([$key], 30);
         });
-        $this->assertLT(2.5, microtime(true) - $startTime);
     }
 
     private function newPersistentInstance(float $read_timeout, $persistent = true) {
@@ -7534,17 +7536,22 @@ class Redis_Test extends TestSuite {
         $key = uniqid('pooled-read-timeout:', true);
 
         /* Freeing the object hands its connection back to the pool */
-        $first = $this->newPersistentInstance(5);
+        $first = $this->newPersistentInstance(60);
+        $client_id = $first->client('id');
         unset($first);
 
         $second = $this->newPersistentInstance(1);
-        $this->assertReadTimesOut($second, $key);
+        try {
+            $this->assertEquals($client_id, $second->client('id'));
+            $this->assertReadTimesOut($second, $key);
 
-        /* Zero means default_socket_timeout, as it does for a new connection */
-        $this->assertTrue($second->ping());
-        $this->assertTrue($second->setOption(Redis::OPT_READ_TIMEOUT, 0));
-        $this->assertTrue($second->ping());
-        $second->close();
+            /* Zero means default_socket_timeout, as it does for a new connection */
+            $this->assertTrue($second->ping());
+            $this->assertTrue($second->setOption(Redis::OPT_READ_TIMEOUT, 0));
+            $this->assertTrue($second->ping());
+        } finally {
+            $second->close();
+        }
     }
 
     /* Without pooling, PHP hands back the open stream of the same persistent ID,
@@ -7557,17 +7564,19 @@ class Redis_Test extends TestSuite {
 
         ini_set('redis.pconnect.pooling_enabled', '0');
         ini_set('default_socket_timeout', '1');
+        $second = null;
         try {
             /* Freeing the object leaves its stream open for the same ID */
-            $first = $this->newPersistentInstance(5, $id);
+            $first = $this->newPersistentInstance(60, $id);
             $client_id = $first->client('id');
             unset($first);
 
             $second = $this->newPersistentInstance(0, $id);
             $this->assertEquals($client_id, $second->client('id'));
             $this->assertReadTimesOut($second, $key);
-            $second->close();
         } finally {
+            if ($second !== null)
+                $second->close();
             ini_set('redis.pconnect.pooling_enabled', $pooling);
             ini_set('default_socket_timeout', $socket_timeout);
         }
