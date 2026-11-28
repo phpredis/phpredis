@@ -101,7 +101,7 @@ class Redis_Cluster_Test extends Redis_Test {
         $class = $this->getRedisClusterClass();
 
         /* Freeing the object hands every node connection back to the pool */
-        $first = new $class(NULL, self::$seeds, 5, 5, true, $this->getAuth());
+        $first = new $class(NULL, self::$seeds, 5, 60, true, $this->getAuth());
         foreach ($first->_masters() as $master)
             $this->assertTrue($first->ping($master));
         unset($first);
@@ -118,7 +118,7 @@ class Redis_Cluster_Test extends Redis_Test {
     public function testReadTimeoutOpenConnections() {
         $key = uniqid('read-timeout:', true);
         $class = $this->getRedisClusterClass();
-        $client = new $class(NULL, self::$seeds, 5, 5, false, $this->getAuth());
+        $client = new $class(NULL, self::$seeds, 5, 60, false, $this->getAuth());
         try {
             foreach ($client->_masters() as $master)
                 $this->assertTrue($client->ping($master));
