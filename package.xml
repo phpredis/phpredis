@@ -22,7 +22,7 @@ http://pear.php.net/dtd/package-2.0.xsd">
     <email>p.yatsukhnenko@gmail.com</email>
     <active>yes</active>
   </lead>
-  <date>2026-11-23</date>
+  <date>2026-11-30</date>
   <version>
     <release>6.4.0RC2</release>
     <api>6.2.0</api>
@@ -49,7 +49,8 @@ http://pear.php.net/dtd/package-2.0.xsd">
 
     https://github.com/phpredis/phpredis/releases/tag/6.4.0RC2
 
-    This release candidate fixes two issues found after 6.4.0RC1.
+    This release candidate fixes two issues found after 6.4.0RC1 and includes
+    documentation and test improvements.
     See the 6.4.0RC1 changelog for the full list of changes since 6.3.0:
     https://pecl.php.net/package/redis/6.4.0RC1
 
@@ -60,6 +61,16 @@ http://pear.php.net/dtd/package-2.0.xsd">
       HGETDEL [bc6dea1d] (marcing)
     * Fix premature RedisCluster redirection timeouts on Windows and 32-bit
       builds by keeping the redirect timer in a long long [9cd5a6dd] (marcing)
+
+    Documentation:
+
+    * Clarify that a timeout of 0 uses PHP's default_socket_timeout and a read
+      timeout of -1 means no limit [2282187c] (marcing)
+
+    Tests:
+
+    * Rename timing variables to avoid a known PHP register corruption bug
+      under Valgrind on older PHP builds [9c635290] (michael-grunder)
 
 </notes>
   <contents>
@@ -170,7 +181,7 @@ http://pear.php.net/dtd/package-2.0.xsd">
         <release>6.4.0RC2</release>
         <api>6.2.0</api>
       </version>
-      <date>2026-11-23</date>
+      <date>2026-11-30</date>
       <notes>
 
     --- Sponsors ---
@@ -188,7 +199,8 @@ http://pear.php.net/dtd/package-2.0.xsd">
 
     https://github.com/phpredis/phpredis/releases/tag/6.4.0RC2
 
-    This release candidate fixes two issues found after 6.4.0RC1.
+    This release candidate fixes two issues found after 6.4.0RC1 and includes
+    documentation and test improvements.
     See the 6.4.0RC1 changelog for the full list of changes since 6.3.0:
     https://pecl.php.net/package/redis/6.4.0RC1
 
@@ -199,6 +211,16 @@ http://pear.php.net/dtd/package-2.0.xsd">
       HGETDEL [bc6dea1d] (marcing)
     * Fix premature RedisCluster redirection timeouts on Windows and 32-bit
       builds by keeping the redirect timer in a long long [9cd5a6dd] (marcing)
+
+    Documentation:
+
+    * Clarify that a timeout of 0 uses PHP's default_socket_timeout and a read
+      timeout of -1 means no limit [2282187c] (marcing)
+
+    Tests:
+
+    * Rename timing variables to avoid a known PHP register corruption bug
+      under Valgrind on older PHP builds [9c635290] (michael-grunder)
 
 </notes>
     </release>

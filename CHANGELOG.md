@@ -5,9 +5,9 @@ All changes to phpredis will be documented in this file.
 We're basing this format on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and PhpRedis adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-# [6.4.0RC2] - Unreleased
+# [6.4.0RC2] - 2026-11-30 ([GitHub](https://github.com/phpredis/phpredis/releases/tag/6.4.0RC2), [PECL](https://pecl.php.net/package/redis/6.4.0RC2))
 
-This release candidate fixes two issues found after 6.4.0RC1. See [6.4.0RC1](#640rc1---2026-11-23-github-pecl) for the full list of changes since 6.3.0.
+This release candidate fixes two issues found after 6.4.0RC1 and includes documentation and test improvements. See [6.4.0RC1](#640rc1---2026-11-23-github-pecl) for the full list of changes since 6.3.0.
 
 ### Sponsors :sparkling_heart:
 
@@ -28,6 +28,18 @@ This release candidate fixes two issues found after 6.4.0RC1. See [6.4.0RC1](#64
 - Fix premature `RedisCluster` redirection timeouts on Windows and 32-bit builds by keeping the redirect timer in a `long long`
   [9cd5a6dd](https://github.com/phpredis/phpredis/commit/9cd5a6dd4c08ccf212e589bd9f5ff678d5c54507)
   ([Marcin Gil](https://github.com/marcing))
+
+## Documentation
+
+- Clarify that a timeout of `0` uses PHP's `default_socket_timeout` and a read timeout of `-1` means no limit
+  [2282187c](https://github.com/phpredis/phpredis/commit/2282187c26bc3dfe8de8cf54d1135628b9f21f29)
+  ([Marcin Gil](https://github.com/marcing))
+
+## Tests
+
+- Rename timing variables to avoid a known PHP register corruption bug under Valgrind on older PHP builds
+  [9c635290](https://github.com/phpredis/phpredis/commit/9c635290b11b3addb1bc0c1173e691ebaf6b8d6e)
+  ([Michael Grunder](https://github.com/michael-grunder))
 
 # [6.4.0RC1] - 2026-11-23 ([GitHub](https://github.com/phpredis/phpredis/releases/tag/6.4.0RC1), [PECL](https://pecl.php.net/package/redis/6.4.0RC1))
 
