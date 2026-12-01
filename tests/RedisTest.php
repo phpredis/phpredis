@@ -8956,6 +8956,52 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    private function checkStreamHelp(string $method): void {
+        if ( ! $this->minVersionCheck('5.0'))
+            $this->markTestSkipped();
+
+        $expected = $this->redis->$method('HELP');
+        $this->assertIsArray($expected);
+        $this->assertGT(0, count($expected));
+        foreach ($expected as $line) $this->assertTrue(is_string($line));
+        $variants = ['HELP', 'help', 'HeLp'];
+        foreach ($variants as $op) {
+            $this->assertEquals($expected, $this->redis->$method($op));
+        }
+
+        $modes = [];
+        if ($this->haveMulti()) $modes[] = Redis::MULTI;
+        if ($this->havePipeline()) $modes[] = Redis::PIPELINE;
+        $key = uniqid('stream-help:');
+        try {
+            foreach ($modes as $mode) {
+                $this->redis->multi($mode);
+                foreach ($variants as $op) $this->redis->$method($op);
+                /* Keyed operations must retain their key's slot in the same batch. */
+                $this->redis->xGroup('CREATE', $key, 'help-group', '0', true);
+                $this->redis->xInfo('GROUPS', $key);
+                $this->redis->xGroup('DESTROY', $key, 'help-group');
+                $replies = $this->redis->exec();
+                $this->assertIsArray($replies, 6);
+                $this->assertEquals(array_fill(0, 3, $expected), array_slice($replies, 0, 3));
+                $this->assertTrue($replies[3]);
+                $this->assertIsArray($replies[4], 1);
+                $this->assertArrayKeyEquals($replies[4][0], 'name', 'help-group');
+                $this->assertEquals(1, $replies[5]);
+            }
+        } finally {
+            $this->redis->del($key);
+        }
+    }
+
+    public function testXGroupHelp() {
+        $this->checkStreamHelp('xGroup');
+    }
+
+    public function testXInfoHelp() {
+        $this->checkStreamHelp('xInfo');
+    }
+
     public function testXGroup() {
         if ( ! $this->minVersionCheck('5.0'))
             $this->markTestSkipped();
