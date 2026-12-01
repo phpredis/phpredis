@@ -361,9 +361,10 @@ static int cluster_send_direct(RedisSock *redis_sock, const char *cmd, size_t cm
     /* Connect to the socket if we aren't yet and send our command, validate the reply type, and consume the first line */
     if (!cluster_send_payload(redis_sock, cmd, cmd_len)) return -1;
 
-    /* A mismatched or incomplete reply leaves unread bytes on the socket */
+    /* A mismatched or incomplete reply leaves unread bytes on the socket.
+     * Leave exceptions to the caller, which may recover by trying another node. */
     if (!cluster_validate_reply_type(redis_sock, type) ||
-        redis_sock_gets(redis_sock, buf, sizeof(buf), &len) < 0)
+        redis_sock_gets_silent(redis_sock, buf, sizeof(buf), &len) < 0)
     {
         redis_sock_disconnect(redis_sock, 1, 1);
         return -1;
