@@ -9034,6 +9034,106 @@ class Redis_Test extends TestSuite {
         $this->assertEquals(['A', 'B', 'C', 'D'], $this->redis->lrange('mylist', 0, -1));
     }
 
+    public function testVariantIntegerReplies() {
+        $key = '{' . uniqid('variant-integer:') . '}';
+        $values = [
+            ['3000000000', '00000000b2d05e00'],
+            ['-3000000000', 'ffffffff4d2fa200'],
+            ['9223372036854775807', '7fffffffffffffff'],
+            ['-9223372036854775808', '8000000000000000'],
+        ];
+        $modes = [Redis::ATOMIC];
+        if ($this->haveMulti()) $modes[] = Redis::MULTI;
+        if ($this->havePipeline()) $modes[] = Redis::PIPELINE;
+
+        try {
+            foreach ($values as [$decimal, $hex]) {
+                $expected = PHP_INT_SIZE == 8 ? (int)$decimal : $decimal;
+                $this->redis->set($key, $decimal);
+                $this->redis->set($key . ':bits', hex2bin($hex));
+                foreach ($modes as $mode) {
+                    if ($mode != Redis::ATOMIC) $this->redis->multi($mode);
+                    $integer = $this->rawCommandArray($key, ['INCRBY', $key, '0']);
+                    $array = $this->rawCommandArray($key, ['BITFIELD', $key . ':bits', 'GET', 'i64', '0']);
+                    if ($mode == Redis::ATOMIC) {
+                        $this->assertEquals($expected, $integer);
+                        $this->assertEquals([$expected], $array);
+                    } else {
+                        $this->assertEquals([$expected, [$expected]], $this->redis->exec());
+                    }
+                    $this->assertEquals($decimal, $this->redis->get($key));
+                }
+            }
+            $expected = PHP_INT_SIZE == 8 ? 3000000000 : '3000000000';
+            $this->assertEquals([1, [$expected], 2],
+                $this->redis->eval('return {1, {3000000000}, 2}', [$key], 1));
+        } finally {
+            $this->redis->del($key, $key . ':bits');
+        }
+    }
+
+    public function testVariantIntegerProtocol() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis RESP2 reply parsing');
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        list($host, $port) = explode(':', stream_socket_get_name($server, false));
+        $large = PHP_INT_SIZE == 8 ? 3000000000 : '3000000000';
+        $cases = [
+            [":0\r\n", 0], [":+1\r\n", 1], [":-1\r\n", -1],
+            [":3000000000\r\n", $large],
+            ["*3\r\n:1\r\n*1\r\n:3000000000\r\n:2\r\n", [1, [$large], 2]],
+            ["$20\r\n18446744073709551615\r\n", '18446744073709551615'],
+            ["$-1\r\n", false], ["*0\r\n", []],
+        ];
+        $validCount = count($cases);
+        $invalid = [
+            ':', ':+', ':-', ':1junk', ': 1', ":1\0junk",
+            ':9223372036854775808', ':-9223372036854775809', ':18446744073709551615',
+            '$2147483646', '*2147483648', '$-2', '*-2',
+            "*1\r\n:9223372036854775808",
+        ];
+        foreach ($invalid as $reply) $cases[] = [$reply . "\r\n", null];
+
+        try {
+            foreach ([Redis::ATOMIC, Redis::PIPELINE, Redis::MULTI] as $mode) {
+                foreach ($cases as $index => [$reply, $expected]) {
+                    $client = new Redis();
+                    $peer = null;
+                    try {
+                        $this->assertTrue($client->connect($host, (int)$port, 1, null, 0, 1));
+                        $peer = stream_socket_accept($server, 1);
+                        $this->assertTrue(is_resource($peer));
+                        $wire = $mode == Redis::MULTI ? "+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n" : '';
+                        $wire .= $reply . ":7\r\n";
+                        $this->assertEquals(strlen($wire), fwrite($peer, $wire));
+                        $read = function ($client) use ($mode) {
+                            if ($mode != Redis::ATOMIC) $client->multi($mode);
+                            $first = $client->rawCommand('PING');
+                            $second = $client->rawCommand('PING');
+                            return $mode == Redis::ATOMIC ? [$first, $second] : $client->exec();
+                        };
+                        if ($index < $validCount) {
+                            $this->assertEquals([$expected, 7], $read($client),
+                                                "mode=$mode reply=" . bin2hex($reply));
+                            $this->assertTrue($client->isConnected());
+                        } else {
+                            $this->assertThrowsMatch($client, $read, '/protocol error/');
+                            $this->assertFalse($client->isConnected());
+                            $this->assertEquals(Redis::ATOMIC, $client->getMode());
+                        }
+                    } finally {
+                        unset($client);
+                        if (is_resource($peer)) fclose($peer);
+                    }
+                }
+            }
+        } finally {
+            fclose($server);
+        }
+    }
+
     /* STREAMS */
 
     protected function addStreamEntries($key, $count) {
