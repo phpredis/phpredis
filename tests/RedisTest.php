@@ -7598,6 +7598,10 @@ class Redis_Test extends TestSuite {
             $this->assertFalse($client->isConnected());
 
             $this->assertTrue($this->redis->acl('SETUSER', $user, 'resetpass', '>before'));
+            $this->assertThrowsMatch($client, function ($client) {
+                $client->ping();
+            });
+            $this->assertFalse($client->isConnected());
             $this->assertTrue($client->reconnect());
             $this->assertTrue($client->ping());
         } finally {
@@ -7630,6 +7634,157 @@ class Redis_Test extends TestSuite {
         $this->assertKeyEquals($value, $key);
 
         $this->redis->del($key);
+    }
+
+    public function testFailedSocketDoesNotAutoReconnect() {
+        $class = $this->getRedisClass();
+        $killByName = function ($other, string $name) {
+            $clients = array_column($other->client('list'), 'addr', 'name');
+            $this->assertArrayKey($clients, $name);
+            // Dragonfly returns an integer for the legacy CLIENT KILL form.
+            $this->assertTrue(in_array($other->rawCommand('CLIENT', 'KILL', $clients[$name]), [true, 1], true));
+        };
+
+        $other = $this->newInstance();
+        $key = uniqid('failed-sock:', true);
+        try {
+            /* OPT_MAX_RETRIES = 0 must stay failed instead of reconnecting on the next command. */
+            foreach ([false, true] as $persistent) {
+                $client = new $class();
+                if ($persistent) {
+                    $this->assertTrue($client->pconnect($this->getHost(), $this->getPort(), 0, $key . ':atomic'));
+                } else {
+                    $this->assertTrue($client->connect($this->getHost(), $this->getPort()));
+                }
+                if ($this->getAuth())
+                    $this->assertTrue($client->auth($this->getAuth()));
+                $this->assertTrue($client->setOption(Redis::OPT_MAX_RETRIES, 0));
+                $this->assertTrue($client->client('setname', $key . ':atomic'));
+
+                $killByName($other, $key . ':atomic');
+
+                $this->assertThrowsMatch($client, function ($client) {
+                    $client->ping();
+                });
+                $this->assertFalse($client->isConnected());
+
+                $this->assertThrowsMatch($client, function ($client) {
+                    $client->ping();
+                });
+                $this->assertFalse($client->isConnected());
+                if (is_a($class, Redis::class, true)) {
+                    $this->assertFalse($client->close());
+                    $this->assertFalse($client->getHost());
+                }
+
+                $this->assertTrue($client->reconnect());
+                $this->assertTrue($client->ping());
+                $client->close();
+            }
+
+            /* A drop in WATCH or MULTI mode must not silently reconnect in ATOMIC mode. */
+            foreach (['watch', 'multi'] as $mode) {
+                $this->assertTrue($this->redis->set($key, 'before'));
+                $client = $this->newInstance();
+                $this->assertTrue($client->client('setname', $key . ':' . $mode));
+                if ($mode === 'watch') {
+                    $this->assertTrue($client->watch($key));
+                } else {
+                    $this->assertEquals($client, $client->multi());
+                }
+
+                $killByName($other, $key . ':' . $mode);
+
+                $this->assertThrowsMatch($client, function ($client) use ($key) {
+                    $client->set($key, 'dropped');
+                });
+                $this->assertFalse($client->isConnected());
+                $this->assertEquals(Redis::ATOMIC, $client->getMode());
+
+                $this->assertThrowsMatch($client, function ($client) use ($key) {
+                    $client->set($key, 'after');
+                });
+                $this->assertKeyEquals('before', $key);
+                $this->assertFalse($client->isConnected());
+                if (is_a($class, Redis::class, true)) {
+                    $this->assertFalse($client->close());
+                }
+
+                $this->assertTrue($client->reconnect());
+                $this->assertTrue($client->ping());
+                $client->close();
+            }
+
+            /* A failed pipeline exec with OPT_MAX_RETRIES = 0 must discard buffered
+               commands and callbacks without reconnecting on the next command. */
+            if ($this->havePipeline()) {
+                $this->redis->del($key);
+                $this->redis->hset($key, 'field', 'value');
+                foreach ([false, true] as $persistent) {
+                    $client = new $class();
+                    if ($persistent) {
+                        $this->assertTrue($client->pconnect($this->getHost(), $this->getPort(), 0, $key . ':pipe'));
+                    } else {
+                        $this->assertTrue($client->connect($this->getHost(), $this->getPort()));
+                    }
+                    if ($this->getAuth())
+                        $this->assertTrue($client->auth($this->getAuth()));
+                    $this->assertTrue($client->setOption(Redis::OPT_MAX_RETRIES, 0));
+                    $this->assertTrue($client->client('setname', $key . ':pipe'));
+
+                    $client->pipeline()->hmget($key, ['field'])->set($key . ':written', '1');
+                    $killByName($other, $key . ':pipe');
+
+                    $this->assertThrowsMatch($client, function ($client) {
+                        $client->exec();
+                    });
+                    $this->assertFalse($client->isConnected());
+                    $this->assertEquals(Redis::ATOMIC, $client->getMode());
+
+                    $this->assertThrowsMatch($client, function ($client) {
+                        $client->ping();
+                    });
+                    $this->assertKeyMissing($key . ':written');
+
+                    $this->assertTrue($client->reconnect());
+                    $this->assertEquals(['field' => 'value'], $client->hmget($key, ['field']));
+                    $client->close();
+                    gc_collect_cycles();
+                }
+            }
+        } finally {
+            $other->close();
+            $this->redis->del($key, $key . ':written');
+        }
+
+        /* Verify close() and introspection getters perform zero network I/O on a failed socket. */
+        if (is_a($class, Redis::class, true)) {
+            $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+            $this->assertTrue(is_resource($server));
+            list($host, $port) = explode(':', stream_socket_get_name($server, false));
+            $peer = null;
+            try {
+                $client = new $class();
+                $this->assertTrue($client->connect($host, (int)$port, 1));
+                $this->assertTrue($client->setOption(Redis::OPT_MAX_RETRIES, 0));
+                $peer = stream_socket_accept($server, 1);
+                $this->assertTrue(is_resource($peer));
+                fclose($peer);
+                $peer = null;
+
+                $this->assertThrowsMatch($client, function ($client) {
+                    $client->ping();
+                });
+                $this->assertFalse($client->isConnected());
+                $this->assertFalse($client->close());
+                $this->assertFalse($client->getHost());
+                $this->assertFalse(@stream_socket_accept($server, 0));
+            } finally {
+                if (is_resource($peer))
+                    fclose($peer);
+                fclose($server);
+            }
+        }
     }
 
     public function testTime() {
