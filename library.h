@@ -27,6 +27,17 @@ typedef enum {
 fold_item* redis_add_reply_callback(RedisSock *redis_sock);
 void redis_free_reply_callbacks(RedisSock *redis_sock);
 
+/* Preserve RESP integers that do not fit in a 32-bit PHP integer. */
+static zend_always_inline void redis_zval_long_long(zval *zv, long long value) {
+#if SIZEOF_ZEND_LONG < 8
+    if (value < ZEND_LONG_MIN || value > ZEND_LONG_MAX) {
+        ZVAL_STR(zv, strpprintf(0, "%lld", value));
+        return;
+    }
+#endif
+    ZVAL_LONG(zv, value);
+}
+
 PHP_REDIS_API int redis_extract_auth_info(zval *ztest, zend_string **user, zend_string **pass);
 PHP_REDIS_API void redis_with_metadata(zval *zdst, zval *zsrc, zend_long length);
 
@@ -192,7 +203,7 @@ PHP_REDIS_API int redis_acl_log_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *r
 * Variant Read methods, mostly to implement eval
 */
 
-PHP_REDIS_API int redis_read_reply_type(RedisSock *redis_sock, REDIS_REPLY_TYPE *reply_type, long *reply_info);
+PHP_REDIS_API int redis_read_reply_type(RedisSock *redis_sock, REDIS_REPLY_TYPE *reply_type, long long *reply_info);
 PHP_REDIS_API int redis_read_variant_bulk(RedisSock *redis_sock, long size, zval *z_ret);
 PHP_REDIS_API int redis_read_multibulk_recursive(RedisSock *redis_sock, long long elements, int status_strings, zval *z_ret);
 PHP_REDIS_API void redis_reply_depth_exceeded(RedisSock *redis_sock);

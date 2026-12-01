@@ -172,7 +172,7 @@ cluster_multibulk_resp_recursive(RedisSock *sock, size_t elements,
     int i;
     size_t sz;
     clusterReply *r;
-    long len;
+    long long len;
     char buf[1024];
 
     for (i = 0; i < elements; i++) {
@@ -668,7 +668,7 @@ clusterReply* cluster_get_slots(RedisSock *redis_sock)
 {
     clusterReply *r;
     REDIS_REPLY_TYPE type;
-    long len;
+    long long len;
 
     // Send the command to the socket and consume reply type
     if (redis_sock_write(redis_sock, RESP_CLUSTER_SLOTS_CMD,
@@ -2391,7 +2391,8 @@ static void cluster_mbulk_variant_resp(const clusterReply *r, int null_mbulk_as_
 
     switch(r->type) {
         case TYPE_INT:
-            add_next_index_long(z_ret, r->integer);
+            redis_zval_long_long(&z_sub_ele, r->integer);
+            add_next_index_zval(z_ret, &z_sub_ele);
             break;
         case TYPE_LINE:
             if (r->str) {
@@ -2443,7 +2444,7 @@ cluster_variant_resp_generic(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     if (cluster_is_atomic(c)) {
         switch(r->type) {
             case TYPE_INT:
-                RETVAL_LONG(r->integer);
+                redis_zval_long_long(return_value, r->integer);
                 break;
             case TYPE_ERR:
                 RETVAL_FALSE;
@@ -2480,7 +2481,8 @@ cluster_variant_resp_generic(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     } else {
         switch(r->type) {
             case TYPE_INT:
-                add_next_index_long(&c->multi_resp, r->integer);
+                redis_zval_long_long(&zv, r->integer);
+                add_next_index_zval(&c->multi_resp, &zv);
                 break;
             case TYPE_ERR:
                 add_next_index_bool(&c->multi_resp, 0);
