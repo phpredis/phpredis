@@ -2535,7 +2535,8 @@ PHP_REDIS_API void
 cluster_variant_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                      RedisCmdCtx ctx)
 {
-    cluster_variant_resp_generic(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, 0, ctx);
+    cluster_variant_resp_generic(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
+                                 ctx.mode == REDIS_CTX_VARIANT_STRINGS, ctx);
 }
 
 PHP_REDIS_API void cluster_variant_raw_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
@@ -2892,6 +2893,11 @@ cluster_xinfo_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                    RedisCmdCtx ctx)
 {
     zval z_ret;
+
+    if (ctx.mode == REDIS_CTX_VARIANT_STRINGS) {
+        cluster_variant_resp_strings(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, ctx);
+        return;
+    }
 
     array_init(&z_ret);
     if (redis_read_xinfo_response(c->cmd_sock, &z_ret, c->reply_len) != SUCCESS) {

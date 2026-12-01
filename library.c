@@ -2778,6 +2778,11 @@ redis_xinfo_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     zval z_ret;
     int elements;
 
+    if (ctx.mode == REDIS_CTX_VARIANT_STRINGS) {
+        return redis_read_variant_reply_strings(INTERNAL_FUNCTION_PARAM_PASSTHRU,
+                                                redis_sock, z_tab, ctx);
+    }
+
     if (read_mbulk_header(redis_sock, &elements) == SUCCESS) {
         redis_array_init_reply(&z_ret, elements);
         if (redis_read_xinfo_response(redis_sock, &z_ret, elements) == SUCCESS) {
@@ -5110,7 +5115,8 @@ PHP_REDIS_API int
 redis_read_variant_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
                          zval *z_tab, RedisCmdCtx ctx)
 {
-    return variant_reply_generic(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock, 0,
+    return variant_reply_generic(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock,
+                                 ctx.mode == REDIS_CTX_VARIANT_STRINGS,
                                  redis_sock->null_mbulk_as_null, z_tab, ctx);
 }
 
