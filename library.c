@@ -487,7 +487,7 @@ redis_sock_read_scan_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     REDIS_REPLY_TYPE reply_type;
     char err[4096], *p_iter;
     const RedisCmdCtx ctx = {0};
-    long reply_info;
+    long long reply_info;
     size_t errlen;
 
     /* Our response should have two multibulk replies */
@@ -2304,7 +2304,7 @@ redis_read_xclaim_ids(RedisSock *redis_sock, int count, zval *rv) {
     REDIS_REPLY_TYPE type;
     char *id = NULL;
     int i, fields, idlen;
-    long li;
+    long long li;
 
     for (i = 0; i < count; i++) {
         id = NULL;
@@ -2353,7 +2353,7 @@ redis_read_xclaim_reply(RedisSock *redis_sock, int count, int is_xautoclaim,
     REDIS_REPLY_TYPE type;
     zval z_msgs = {0};
     char *id = NULL;
-    long id_len = 0;
+    long long id_len = 0;
     int messages = 0;
 
     if (is_xautoclaim && (count != 2 && count != 3)) {
@@ -2445,7 +2445,7 @@ redis_read_xinfo_response_depth(RedisSock *redis_sock, zval *z_ret, int elements
     int i, len = 0;
     char *key = NULL, *data;
     REDIS_REPLY_TYPE type;
-    long li;
+    long long li;
 
     for (i = 0; i < elements; ++i) {
         if (redis_read_reply_type(redis_sock, &type, &li) < 0) {
@@ -2470,11 +2470,12 @@ redis_read_xinfo_response_depth(RedisSock *redis_sock, zval *z_ret, int elements
             break;
         case TYPE_INT:
             if (key) {
-                add_assoc_long_ex(z_ret, key, len, li);
+                redis_zval_long_long(&zv, li);
+                add_assoc_zval_ex(z_ret, key, len, &zv);
                 efree(key);
                 key = NULL;
             } else {
-                len = spprintf(&key, 0, "%ld", li);
+                len = spprintf(&key, 0, "%lld", li);
             }
             break;
         case TYPE_MULTIBULK:
@@ -2522,7 +2523,8 @@ redis_read_vinfo_response(RedisSock *redis_sock, zval *z_ret, long long count) {
     char kbuf[256], vbuf[256];
     REDIS_REPLY_TYPE type;
     size_t klen, vlen;
-    long lval;
+    long long lval;
+    zval zv;
 
     if (count < 0 || count % 2 != 0 || Z_TYPE_P(z_ret) != IS_ARRAY) {
         zend_error_noreturn(E_ERROR, "Internal vinfo handler error");
@@ -2548,7 +2550,8 @@ redis_read_vinfo_response(RedisSock *redis_sock, zval *z_ret, long long count) {
                 add_assoc_stringl_ex(z_ret, kbuf, klen, vbuf, vlen);
                 break;
             case TYPE_INT:
-                add_assoc_long_ex(z_ret, kbuf, klen, lval);
+                redis_zval_long_long(&zv, lval);
+                add_assoc_zval_ex(z_ret, kbuf, klen, &zv);
                 break;
             default:
                 return FAILURE;
@@ -2595,7 +2598,7 @@ redis_read_vemb_response(RedisSock *redis_sock, zval *z_ret, long long count) {
     char kbuf[256], *str;
     size_t klen;
     double dval;
-    long tlen;
+    long long tlen;
 
     if (count < 0 || Z_TYPE_P(z_ret) != IS_ARRAY) {
         zend_error_noreturn(E_ERROR, "Internal vemb handler error");
@@ -2842,7 +2845,7 @@ redis_read_acl_getuser_reply(RedisSock *redis_sock, zval *zret, long count) {
     REDIS_REPLY_TYPE type;
     zval zv;
     char *key, *val;
-    long vlen;
+    long long vlen;
     int klen, i;
 
     for (i = 0; i < count; i += 2) {
@@ -2881,7 +2884,7 @@ int redis_acl_custom_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     REDIS_REPLY_TYPE type;
     int res = FAILURE;
     zval zret = {0};
-    long len;
+    long long len;
 
     if (redis_read_reply_type(redis_sock, &type, &len) == 0 && type == TYPE_MULTIBULK) {
         redis_array_init_reply(&zret, len);
@@ -4049,7 +4052,7 @@ redis_mbulk_reply_zipped_raw_variant(RedisSock *redis_sock, zval *zret, int coun
     int keylen, i;
     zend_long lval;
     double dval;
-    long vallen;
+    long long vallen;
 
     for (i = 0; i < count; i+= 2) {
         /* Keys should always be bulk strings */
@@ -4082,7 +4085,9 @@ redis_mbulk_reply_zipped_raw_variant(RedisSock *redis_sock, zval *zret, int coun
 
             efree(val);
         } else if (type == TYPE_INT) {
-            add_assoc_long_ex(zret, key, keylen, (zend_long)vallen);
+            zval zv;
+            redis_zval_long_long(&zv, vallen);
+            add_assoc_zval_ex(zret, key, keylen, &zv);
         } else {
             add_assoc_null_ex(zret, key, keylen);
         }
@@ -4842,7 +4847,7 @@ redis_reply_depth_exceeded(RedisSock *redis_sock)
 
 PHP_REDIS_API int
 redis_read_reply_type(RedisSock *redis_sock, REDIS_REPLY_TYPE *reply_type,
-                      long *reply_info)
+                      long long *reply_info)
 {
     size_t nread;
 
@@ -4880,9 +4885,13 @@ redis_read_reply_type(RedisSock *redis_sock, REDIS_REPLY_TYPE *reply_type,
             char *endptr;
 
             errno = 0;
-            *reply_info = strtol(inbuf, &endptr, 10);
-            if (endptr == inbuf || errno == ERANGE) {
+            *reply_info = strtoll(inbuf, &endptr, 10);
+            if (endptr == inbuf || endptr != inbuf + nread || errno == ERANGE ||
+                (inbuf[0] != '+' && inbuf[0] != '-' &&
+                 (inbuf[0] < '0' || inbuf[0] > '9')))
+            {
                 redis_sock_disconnect(redis_sock, 1, 1);
+                REDIS_THROW_EXCEPTION("protocol error, invalid integer or reply length", 0);
                 return -1;
             }
         }
@@ -4971,7 +4980,7 @@ static int
 redis_read_multibulk_depth(RedisSock *redis_sock, long long elements, int status_strings,
                            zval *z_ret, int depth)
 {
-    long reply_info;
+    long long reply_info;
     REDIS_REPLY_TYPE reply_type;
     zval z_subelem;
     int res;
@@ -4996,8 +5005,8 @@ redis_read_multibulk_depth(RedisSock *redis_sock, long long elements, int status
                 add_next_index_zval(z_ret, &z_subelem);
                 break;
             case TYPE_INT:
-                // Add our long value
-                add_next_index_long(z_ret, reply_info);
+                redis_zval_long_long(&z_subelem, reply_info);
+                add_next_index_zval(z_ret, &z_subelem);
                 break;
             case TYPE_BULK:
                 // Init a zval for our bulk response, read and add it
@@ -5047,7 +5056,7 @@ variant_reply_generic(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 {
     // Reply type, and reply size vars
     REDIS_REPLY_TYPE reply_type;
-    long reply_info;
+    long long reply_info;
     zval z_ret = {0};
     int res = SUCCESS;
 
@@ -5063,7 +5072,7 @@ variant_reply_generic(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
             res = redis_read_variant_line(redis_sock, reply_type, status_strings, &z_ret);
             break;
         case TYPE_INT:
-            ZVAL_LONG(&z_ret, reply_info);
+            redis_zval_long_long(&z_ret, reply_info);
             break;
         case TYPE_BULK:
             res = redis_read_variant_bulk(redis_sock, reply_info, &z_ret);
