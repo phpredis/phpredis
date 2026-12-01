@@ -6815,6 +6815,9 @@ RedisCmd *redis_xgroup_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
     cmd = redis_cmd_create_literal(redis_sock, "XGROUP");
     redis_cmd_cat_zstr(cmd, op);
 
+    if (nargs == 0)
+        redis_cmd_set_ctx_mode(cmd, REDIS_CTX_VARIANT_STRINGS);
+
     if (nargs-- > 0) redis_cmd_cat_key_zstr(cmd, key);
     if (nargs-- > 0) redis_cmd_cat_zstr(cmd, group);
     if (nargs-- > 0) redis_cmd_cat_zstr(cmd, id_or_consumer);
@@ -6824,6 +6827,9 @@ RedisCmd *redis_xgroup_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
         redis_cmd_cat_literal(cmd, "ENTRIESREAD");
         redis_cmd_cat_long(cmd, entries_read);
     }
+
+    if (cmd->slot == -1)
+        redis_cmd_randslot(cmd);
 
     return cmd;
 }
@@ -6854,6 +6860,9 @@ RedisCmd *redis_xinfo_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
     cmd = redis_cmd_create_literal(redis_sock, "XINFO");
     redis_cmd_cat_zstr(cmd, op);
 
+    if (zend_string_equals_literal_ci(op, "HELP"))
+        redis_cmd_set_ctx_mode(cmd, REDIS_CTX_VARIANT_STRINGS);
+
     if (key != NULL)
         redis_cmd_cat_key_zstr(cmd, key);
     if (arg != NULL)
@@ -6863,6 +6872,9 @@ RedisCmd *redis_xinfo_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
         redis_cmd_cat_literal(cmd, "COUNT");
         redis_cmd_cat_long(cmd, count);
     }
+
+    if (cmd->slot == -1)
+        redis_cmd_randslot(cmd);
 
     return cmd;
 }
