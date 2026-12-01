@@ -3534,13 +3534,12 @@ static int redis_sock_connect_impl(RedisSock *redis_sock, zend_bool fresh)
         persistent_id ? ZSTR_VAL(persistent_id) : NULL,
         tv_ptr, ctx, &estr, &err);
 
-    /* On successful connection, the context is moved into the stream so we
-     * can disown it. If the connection failed, clean it up ourselves. */
-    if (ctx && redis_sock->stream) {
-        ZEND_ASSERT(GC_REFCOUNT(ctx->res) == 2);
-        GC_DELREF(ctx->res);
-    } else if (ctx) {
-        ZEND_ASSERT(GC_REFCOUNT(ctx->res) == 1);
+    /* Drop our local reference to the stream context. A newly opened stream
+     * retains its own reference; a failed connect or reused persistent stream
+     * does not, so zend_list_delete() frees it immediately. */
+    if (ctx) {
+        ZEND_ASSERT(GC_REFCOUNT(ctx->res) == 1 ||
+                    (redis_sock->stream && GC_REFCOUNT(ctx->res) == 2));
         zend_list_delete(ctx->res);
     }
 

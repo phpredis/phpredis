@@ -10294,6 +10294,57 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    public function testTlsPconnect() {
+        $class = $this->getRedisClass();
+        $tls_port = $this->getTlsPort();
+
+        if (($fp = @fsockopen($this->getHost(), $tls_port)) == NULL)
+            $this->markTestSkipped();
+
+        fclose($fp);
+
+        $context = ['stream' => [
+            'verify_peer_name' => false,
+            'verify_peer' => false,
+        ]];
+        if ($this->getAuth()) {
+            $context['auth'] = $this->getAuth();
+        }
+
+        $persistent_id = uniqid('tls-pconnect:', true);
+        $prev_pooling = ini_get('redis.pconnect.pooling_enabled');
+        ini_set('redis.pconnect.pooling_enabled', '0');
+
+        $first = new $class();
+        try {
+            $before = count(get_resources('stream-context'));
+            $this->assertTrue($first->pconnect('tls://' . $this->getHost(), $tls_port, 0,
+                                               $persistent_id, 0, 0, $context));
+            $this->assertTrue($first->ping());
+
+            $connected = count(get_resources('stream-context'));
+
+            for ($i = 0; $i < 20; $i++) {
+                $client = new $class();
+                $this->assertTrue($client->pconnect('tls://' . $this->getHost(), $tls_port, 0,
+                                                    $persistent_id, 0, 0, $context));
+                $this->assertTrue($client->ping());
+                unset($client);
+            }
+
+            $this->assertEquals($connected, count(get_resources('stream-context')));
+            $this->assertTrue($first->close());
+            $this->assertLTE($before, count(get_resources('stream-context')));
+        } finally {
+            if ($first->isConnected()) {
+                $first->close();
+            }
+            if ($prev_pooling !== false) {
+                ini_set('redis.pconnect.pooling_enabled', $prev_pooling);
+            }
+        }
+    }
+
     public function testReset() {
         if (version_compare($this->version, '6.2.0') < 0 || ! $this->haveCommand('RESET'))
             $this->markTestSkipped();
