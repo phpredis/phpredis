@@ -3279,7 +3279,7 @@ static int redis_stream_detect_dirty(php_stream *stream) {
 }
 
 /* Read and validate a RESP line without throwing or disconnecting. */
-static int
+PHP_REDIS_API int
 redis_sock_gets_silent(RedisSock *redis_sock, char *buf, int buf_size, size_t *line_size)
 {
     if (redis_sock_get_line(redis_sock, buf, buf_size, line_size) == NULL ||

@@ -1576,6 +1576,57 @@ class Redis_Cluster_Test extends Redis_Test {
         }
     }
 
+    public function testReadonlyFailureDoesNotLeakException() {
+        if ($this->getRedisClusterClass() !== RedisCluster::class)
+            $this->markTestSkipped('Exercises PhpRedis control-reply failure handling');
+        if (!function_exists('proc_open'))
+            $this->markTestSkipped('Requires proc_open for the simulated cluster');
+
+        $strategies = [RedisCluster::FAILOVER_ERROR, RedisCluster::FAILOVER_DISTRIBUTE,
+                       RedisCluster::FAILOVER_DISTRIBUTE_SLAVES];
+        foreach ($strategies as $strategy) {
+            foreach (['eof', 'timeout', 'malformed'] as $failure) {
+                foreach ([false, true] as $allFail) {
+                    $process = proc_open([
+                        PHP_BINARY, '-n', __DIR__ . '/clusterReadonlyFailover.php',
+                        $failure, $allFail ? 'all' : 'first',
+                    ], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+                    $this->assertTrue(is_resource($process));
+                    fclose($pipes[0]);
+                    stream_set_timeout($pipes[1], 10);
+                    $client = null;
+                    try {
+                        $seed = fgets($pipes[1]);
+                        $this->assertTrue(is_string($seed));
+                        $client = new RedisCluster(null, [trim($seed)], 1, .1);
+                        $client->setOption(RedisCluster::OPT_SLAVE_FAILOVER, $strategy);
+                        if ($allFail) {
+                            $exception = null;
+                            try {
+                                $client->get('readonly-failover');
+                            } catch (RedisClusterException $exception) {
+                                $this->assertNull($exception->getPrevious());
+                            }
+                            $this->assertTrue($exception instanceof RedisClusterException);
+                        } else {
+                            $this->assertEquals('replica-value', $client->get('readonly-failover'));
+                        }
+                        $this->assertEquals(['readonly' => 2, 'get' => $allFail ? 0 : 1],
+                            json_decode(stream_get_contents($pipes[1]), true));
+                    } finally {
+                        unset($client);
+                        proc_terminate($process);
+                        fclose($pipes[1]);
+                        $stderr = stream_get_contents($pipes[2]);
+                        fclose($pipes[2]);
+                        proc_close($process);
+                        $this->assertEquals('', $stderr);
+                    }
+                }
+            }
+        }
+    }
+
     /* Test automatic load distributor */
     public function testFailOver() {
         $value_ref = [];
