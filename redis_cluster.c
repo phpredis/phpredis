@@ -3206,6 +3206,7 @@ void cluster_gen_wait_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw,
 
     cmd->slot = cluster_cmd_get_slot(c, node);
     if (cmd->slot < 0) {
+        redis_cmd_free(cmd);
         RETURN_FALSE;
     }
 
