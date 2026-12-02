@@ -6443,7 +6443,7 @@ RedisCmd *redis_xread_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
     HashTable *streams;
     RedisCmd *cmd;
 
-    ZEND_PARSE_PARAMETERS_START(1, -1)
+    ZEND_PARSE_PARAMETERS_START(1, 3)
         Z_PARAM_ARRAY_HT(streams)
         Z_PARAM_OPTIONAL
         Z_PARAM_LONG(count)

@@ -9612,6 +9612,42 @@ class Redis_Test extends TestSuite {
         $this->assertGT(99, $m2 - $m1);
     }
 
+    public function testXReadArgumentCount() {
+        if ( ! $this->minVersionCheck('5.0'))
+            $this->markTestSkipped();
+
+        $key = uniqid('xread-arity:');
+        $modes = [Redis::ATOMIC, Redis::MULTI];
+        if ($this->havePipeline())
+            $modes[] = Redis::PIPELINE;
+
+        foreach ($modes as $mode) {
+            if ($mode != Redis::ATOMIC)
+                $this->redis->multi($mode);
+
+            try {
+                $threw = false;
+                try {
+                    $this->redis->xRead([$key => '0-0'], -1, -1, 'extra');
+                } catch (ArgumentCountError $ex) {
+                    $threw = true;
+                }
+                $this->assertTrue($threw);
+
+                foreach ([[], [-1], [-1, -1]] as $optional) {
+                    $reply = $this->redis->xRead([$key => '0-0'], ...$optional);
+                    $this->assertEquals($mode == Redis::ATOMIC ? [] : $this->redis, $reply);
+                }
+
+                if ($mode != Redis::ATOMIC)
+                    $this->assertEquals([[], [], []], $this->redis->exec());
+            } finally {
+                if ($this->redis->getMode() != Redis::ATOMIC)
+                    $this->redis->discard();
+            }
+        }
+    }
+
     protected function compareStreamIds($redis, $control) {
         foreach ($control as $stream => $ids) {
             $this->assertArrayKey($redis, $stream, 'is_array');
