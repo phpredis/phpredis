@@ -10620,6 +10620,33 @@ class Redis_Test extends TestSuite {
         $this->assertKeyMissing($runner->getSessionLockKey());
     }
 
+    public function testSession_unsignedWeightedSelection() {
+        $this->testRequiresMode('cli');
+        if ($this->sessionSaveHandler() !== 'redis')
+            $this->markTestSkipped('Requires the Redis session pool');
+
+        // Set the sign bit on either byte order, with a nonzero remainder mod 2.
+        foreach (['aaaa', "\xc3\xa9\xc3\xa9"] as $seed) {
+            foreach (['a', 'ab', 'abc', 'aaaa', "\xc3\xa9\xc3\xa9"] as $id) {
+                $prefix = $seed . ':' . uniqid('weighted:', true) . ':';
+                $runner = $this->sessionRunner()
+                    ->prefix($prefix)
+                    ->savePath($this->sessionSavePath() . '&weight=2&prefix=' . rawurlencode($prefix))
+                    ->id($id)
+                    ->lockRetries(1)
+                    ->data('weighted-session');
+
+                try {
+                    $this->assertSessionRunnerResult($runner);
+                    $this->assertStringContains('weighted-session', $this->redis->get($runner->getSessionKey()));
+                    $this->assertKeyMissing($runner->getSessionLockKey());
+                } finally {
+                    $this->redis->del($runner->getSessionKey(), $runner->getSessionLockKey());
+                }
+            }
+        }
+    }
+
     public function testSession_lockReleasedOnClose() {
         $this->testRequiresMode('cli');
 
