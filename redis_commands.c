@@ -6606,6 +6606,7 @@ static int64_t get_xclaim_i64_arg(const char *key, const zval *zv) {
     if (zval_get_i64(zv, &retval) == FAILURE || retval < 0) {
         php_error_docref(NULL, E_WARNING,
             "Invalid XCLAIM option '%s' will be ignored", key);
+        return -1;
     }
 
     return retval;
@@ -6649,10 +6650,10 @@ static void get_xclaim_options(xclaimOptions *dst, HashTable *ht) {
 
 /* Append XCLAIM options */
 static void redis_cmd_cat_xclaim_options(RedisCmd *cmd, const xclaimOptions *opt) {
-    /* IDLE/TIME long */
+    /* IDLE/TIME can exceed zend_long on 32-bit PHP. */
     if (opt->idle.type != NULL && opt->idle.time != -1) {
         redis_cmd_cat_str(cmd, opt->idle.type, strlen(opt->idle.type));
-        redis_cmd_cat_long(cmd, opt->idle.time);
+        redis_cmd_cat_u64(cmd, opt->idle.time);
     }
 
     /* RETRYCOUNT */
