@@ -112,6 +112,7 @@ typedef struct {
 
     redis_pool_member *head;
     redis_session_lock_status lock_status;
+    RedisSock *lock_sock; /* Borrowed from the pool member that acquired the lock. */
     zend_bool session_key_missing;
     int buster;
 } redis_pool;
@@ -349,7 +350,8 @@ static void generate_lock_secret(redis_session_lock_status *status) {
 }
 
 static int
-lock_acquire(RedisSock *redis_sock, redis_session_lock_status *lock_status) {
+lock_acquire(redis_pool *pool, RedisSock *redis_sock) {
+    redis_session_lock_status *lock_status = &pool->lock_status;
     zend_long wait_time, expiry, retries, attempt = 0;
     RedisCmd *cmd;
     int result;
@@ -395,6 +397,7 @@ lock_acquire(RedisSock *redis_sock, redis_session_lock_status *lock_status) {
 
         if (result == SUCCESS) {
             lock_status->is_locked = 1;
+            pool->lock_sock = redis_sock;
             break;
         } else if (result == FAILURE) {
             /* Network failure */
@@ -782,13 +785,9 @@ PS_CLOSE_FUNC(redis)
     redis_pool *pool = PS_GET_MOD_DATA();
 
     if (pool) {
-        if (pool->lock_status.session_key) {
-            redis_pool_member *rpm = redis_pool_get_sock(pool, pool->lock_status.session_key);
-
-            RedisSock *redis_sock = rpm ? rpm->redis_sock : NULL;
-            if (redis_sock) {
-                lock_release(redis_sock, &pool->lock_status);
-            }
+        /* The prefixed session key may hash to a different pool member. */
+        if (pool->lock_sock && redis_sock_server_open(pool->lock_sock) == SUCCESS) {
+            lock_release(pool->lock_sock, &pool->lock_status);
         }
 
         redis_pool_free(pool);
@@ -838,7 +837,7 @@ PS_CREATE_SID_FUNC(redis)
             zend_string_release(pool->lock_status.session_key);
         pool->lock_status.session_key = redis_session_key(redis_sock, sid);
 
-        if (lock_acquire(redis_sock, &pool->lock_status) == SUCCESS) {
+        if (lock_acquire(pool, redis_sock) == SUCCESS) {
             return sid;
         }
 
@@ -994,7 +993,7 @@ PS_READ_FUNC(redis)
         redis_cmd_cat_zstr(cmd, pool->lock_status.session_key);
     }
 
-    if (lock_acquire(redis_sock, &pool->lock_status) != SUCCESS) {
+    if (lock_acquire(pool, redis_sock) != SUCCESS) {
         if (zend_ini_long_literal("redis.session.lock_failure_readonly")) {
             // opt-in legacy behavior: readonly session
             php_error_docref(NULL, E_WARNING, "Failed to acquire session lock, session will be read only");

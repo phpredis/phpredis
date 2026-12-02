@@ -10647,6 +10647,67 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    public function testSession_poolLockReleasedOnOwner() {
+        $this->testRequiresMode('cli');
+        if ($this->sessionSaveHandler() !== 'redis')
+            $this->markTestSkipped('Requires the Redis session pool');
+
+        // Separate databases make the pool members distinct without a second server.
+        $members = [$this->newInstance(), $this->newInstance()];
+        $prefix = uniqid('bbbb:pool-lock:', true) . ':';
+        $paths = [];
+        foreach ($members as $db => $member) {
+            $this->assertTrue($member->select($db));
+            $paths[] = $this->sessionSavePath() . '&database=' . $db .
+                       '&weight=1&prefix=' . rawurlencode($prefix);
+        }
+
+        $keys = [];
+        try {
+            foreach ([false, true] as $destroy) {
+                // Members are prepended: 'aaaa' selects DB 0, 'bbbb' selects DB 1.
+                $id = uniqid('aaaa', true);
+                $key = $prefix . $id;
+                $keys[] = $key;
+                $keys[] = $key . '_LOCK';
+                $runner = $this->sessionRunner()
+                    ->prefix($prefix)
+                    ->savePath(implode(',', $paths))
+                    ->id($id)
+                    ->lockRetries(1)
+                    ->data('pool-session');
+
+                // An unrelated lock on the other member must remain untouched.
+                $members[1]->setex($key . '_LOCK', 60, 'other-owner');
+                $this->assertSessionRunnerResult($runner);
+                $this->assertStringContains('pool-session', $members[0]->get($key));
+                $this->assertFalse($members[1]->get($key));
+                $this->assertEquals(0, $members[0]->exists($key . '_LOCK'));
+                $this->assertEquals('other-owner', $members[1]->get($key . '_LOCK'));
+
+                // Reopen immediately and exercise lock acquisition in create_sid too.
+                $new_id = $runner->regenerateId(true, $destroy);
+                $this->assertIsString($new_id);
+                $this->assertNotEquals($id, $new_id);
+                $new_key = $prefix . $new_id;
+                $keys[] = $new_key;
+                $keys[] = $new_key . '_LOCK';
+                $this->assertEquals(1, $members[0]->exists($new_key) + $members[1]->exists($new_key));
+                foreach ($members as $member) {
+                    $this->assertEquals(0, $member->exists($new_key . '_LOCK'));
+                }
+                $this->assertEquals(0, $members[0]->exists($key . '_LOCK'));
+                $this->assertEquals('other-owner', $members[1]->get($key . '_LOCK'));
+            }
+        } finally {
+            foreach ($members as $member) {
+                if ($keys)
+                    $member->del($keys);
+                $member->close();
+            }
+        }
+    }
+
     public function testSession_lockReleasedOnClose() {
         $this->testRequiresMode('cli');
 
