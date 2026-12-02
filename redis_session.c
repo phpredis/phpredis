@@ -963,6 +963,13 @@ PS_UPDATE_TIMESTAMP_FUNC(redis)
     efree(rstr);
 
     if (missing) {
+        /* A read-only session may refresh its TTL, but must not recreate data. */
+        if (zend_ini_long_literal("redis.session.locking_enabled") &&
+            !pool->lock_status.is_locked &&
+            zend_ini_long_literal("redis.session.lock_failure_readonly"))
+        {
+            return SUCCESS;
+        }
         return ps_write_redis(mod_data, key, val, maxlifetime);
     }
 

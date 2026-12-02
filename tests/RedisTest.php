@@ -10357,6 +10357,70 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    public function testSession_readonlyLazyWrite() {
+        $this->testRequiresMode('cli');
+        if ($this->sessionSaveHandler() !== 'redis')
+            $this->markTestSkipped('Requires standalone Redis session locking');
+
+        foreach ([false, true] as $earlyRefresh) {
+            if ($earlyRefresh && !$this->minVersionCheck('6.2'))
+                continue;
+            foreach (['busy', 'free', 'disabled'] as $lock) {
+                foreach ([false, true] as $expire) {
+                    foreach ([false, true] as $changed) {
+                        $runner = $this->sessionRunner();
+                        $key = $runner->getSessionKey();
+                        $lockKey = $runner->getSessionLockKey();
+                        $original = 'redis_test|s:8:"original";';
+                        $this->redis->setEx($key, 60, $original);
+                        if ($lock === 'busy')
+                            $this->redis->setEx($lockKey, 60, 'another-owner');
+
+                        try {
+                            $args = [$this->sessionSavePath(), $runner->getId(),
+                                     (int)($lock !== 'disabled'), (int)$earlyRefresh, (int)$changed,
+                                     $expire ? json_encode([$this->getHost(), $this->getPort(),
+                                                            $this->getAuth(), $key]) : ''];
+                            $cmd = SessionHelpers\PhpSpawner::cmd('sessionLazyWrite.php') .
+                                   implode(' ', array_map('escapeshellarg', $args));
+                            $output = [];
+                            exec($cmd . ' 2>&1', $output, $exitCode);
+                            $output = implode("\n", $output);
+                            $this->assertEquals(0, $exitCode, $output);
+                            $result = json_decode($output, true);
+                            $this->assertIsArray($result);
+                            $this->assertTrue($result['started']);
+                            $this->assertTrue($result['closed']);
+                            if ($lock === 'busy') {
+                                $this->assertEquals(1, count($result['readWarnings']));
+                                $this->assertStringContains('session will be read only', $result['readWarnings'][0]);
+                                $this->assertEquals('another-owner', $this->redis->get($lockKey));
+                            } else {
+                                $this->assertEquals([], $result['readWarnings']);
+                                $this->assertKeyMissing($lockKey);
+                            }
+                            if ($lock === 'busy' && $changed) {
+                                $this->assertStringContains('session lock not held', implode("\n", $result['warnings']));
+                            } else {
+                                $this->assertEquals([], $result['warnings'],
+                                    "lock=$lock, expire=" . (int)$expire . ", changed=" . (int)$changed .
+                                    ", earlyRefresh=" . (int)$earlyRefresh);
+                            }
+                            $expected = $expire ? false : $original;
+                            if ($lock !== 'busy' && $changed)
+                                $expected = 'redis_test|s:7:"changed";';
+                            elseif ($lock !== 'busy' && !$earlyRefresh)
+                                $expected = $original;
+                            $this->assertEquals($expected, $this->redis->get($key));
+                        } finally {
+                            $this->redis->del($key, $lockKey);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     protected function sessionWaitUsec() {
         return ini_get('redis.session.lock_wait_time') *
                ini_get('redis.session.lock_retries');
