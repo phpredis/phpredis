@@ -1590,8 +1590,10 @@ class Redis_Cluster_Test extends Redis_Test {
                         } else {
                             $this->assertEquals('replica-value', $client->get('readonly-failover'));
                         }
+                        $output = stream_get_contents($pipes[1]);
                         $this->assertEquals(['readonly' => 2, 'get' => $allFail ? 0 : 1],
-                            json_decode(stream_get_contents($pipes[1]), true));
+                            json_decode($output, true),
+                            "strategy=$strategy, failure=$failure, allFail=" . (int)$allFail . "; $output");
                     } finally {
                         unset($client);
                         proc_terminate($process);

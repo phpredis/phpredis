@@ -48,11 +48,11 @@ flush();
 $seed = stream_socket_accept($listeners[0], 5);
 if ($seed === false) throw new RuntimeException('Seed connection timed out');
 expectCommand($seed, ['CLUSTER', 'SLOTS']);
-fwrite($seed, resp([[0, 16383, $nodes[0], $nodes[1], $nodes[2]]]));
-fclose($seed);
-/* The primary is unavailable, so every strategy must try the replicas. */
+/* Refuse primary connections before publishing the topology to the client. */
 fclose($listeners[0]);
 unset($listeners[0]);
+fwrite($seed, resp([[0, 16383, $nodes[0], $nodes[1], $nodes[2]]]));
+fclose($seed);
 
 $gets = 0;
 for ($attempt = 0; $attempt < 2; $attempt++) {
