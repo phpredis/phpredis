@@ -258,9 +258,9 @@ static int redis_simple_cmd(RedisSock *redis_sock, const char *cmd, int cmdlen,
     return len_written;
 }
 
-static inline int weighted_seed(zend_string *key) {
+static inline unsigned int weighted_seed(zend_string *key) {
     /* In GCC the fast-path is one 32-bit load with a union */
-    union { int pos; } u;
+    union { unsigned int pos; } u;
 
     if (EXPECTED(ZSTR_LEN(key) >= sizeof(u.pos))) {
         memcpy(&u.pos, ZSTR_VAL(key), sizeof(u.pos));
@@ -277,7 +277,7 @@ static inline int weighted_seed(zend_string *key) {
 PHP_REDIS_API redis_pool_member *
 redis_pool_get_sock(redis_pool *pool, zend_string *key) {
     redis_pool_member *rpm;
-    int pos, i;
+    unsigned int pos, i;
 
     /* In the next release, ensure pool->totalWeight > 0 */
     pos = weighted_seed(key) % (pool->totalWeight ? pool->totalWeight : 1);
