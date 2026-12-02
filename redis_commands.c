@@ -223,10 +223,7 @@ RedisCmd *redis_empty_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, c
 {
     RedisCmd *cmd;
 
-    if (zend_parse_parameters_none() == FAILURE) {
-        return NULL;
-    }
-
+    /* Preserve 6.3 compatibility: ignore extra arguments on the 6.4 branch. */
     cmd = redis_cmd_create(redis_sock, kw, kw_len);
 
     redis_cmd_randslot(cmd);
