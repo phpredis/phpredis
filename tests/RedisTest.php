@@ -10560,6 +10560,33 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    public function testSession_compressionDiagnostics() {
+        $this->testRequiresMode('cli');
+        if ($this->sessionSaveHandler() !== 'redis')
+            $this->markTestSkipped('Checks Redis session compression notices');
+
+        $available = $this->getCompressors();
+        foreach (['bogus', 'lzf', 'lz4', 'zstd'] as $name) {
+            if (isset($available[$name]))
+                continue;
+            foreach ([$name, strtoupper($name)] as $compression) {
+                $runner = $this->sessionRunner()->compression($compression)->data('diagnostic');
+                try {
+                    $this->assertSessionRunnerResult($runner);
+                    $message = $name === 'bogus'
+                        ? "redis.session.compression: '$compression' is invalid"
+                        : "redis.session.compression: '$compression' compression is not available. " .
+                          "Rebuild phpredis with $compression support.";
+                    $this->assertStringContains($message, $runner->output());
+                    $this->assertEquals('redis_test|s:10:"diagnostic";',
+                                        $this->redis->get($runner->getSessionKey()));
+                } finally {
+                    $this->redis->del($runner->getSessionKey(), $runner->getSessionLockKey());
+                }
+            }
+        }
+    }
+
     public function testSession_savedToRedis() {
         $this->testRequiresMode('cli');
 
