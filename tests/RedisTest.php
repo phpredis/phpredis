@@ -9799,6 +9799,76 @@ class Redis_Test extends TestSuite {
 
     /* XCLAIM is one of the most complicated commands, with a great deal of different options
      * The following test attempts to verify every combination of every possible option. */
+    public function testXClaim64BitOptions() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Checks PhpRedis XCLAIM command encoding');
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        [$host, $port] = explode(':', stream_socket_get_name($server, false));
+        $cases = [
+            [0, '0'], ['2147483648', '2147483648'],
+            ['4294967295', '4294967295'], ['4294967296', '4294967296'],
+            ['1700000000000', '1700000000000'], [1700000000000.0, '1700000000000'],
+            [-1, null], [-2, null], ['-2', null], ['bogus', null], [[], null],
+        ];
+        $client = $peer = null;
+        try {
+            foreach (['TIME', 'idle'] as $option) {
+                foreach ($cases as [$value, $encoded]) {
+                    foreach ([Redis::ATOMIC, Redis::PIPELINE, Redis::MULTI] as $mode) {
+                        $client = new Redis();
+                        $this->assertTrue($client->connect($host, (int)$port, 1, null, 0, 1));
+                        $peer = stream_socket_accept($server, 1);
+                        $this->assertTrue(is_resource($peer));
+                        stream_set_timeout($peer, 1);
+                        $reply = $mode === Redis::MULTI ? "+OK\r\n+QUEUED\r\n*1\r\n*0\r\n" : "*0\r\n";
+                        fwrite($peer, $reply);
+                        $warnings = [];
+                        set_error_handler(static function ($severity, $message) use (&$warnings) {
+                            $warnings[] = $message;
+                            return true;
+                        }, E_WARNING);
+                        try {
+                            if ($mode !== Redis::ATOMIC)
+                                $client->multi($mode);
+                            $result = $client->xClaim('stream', 'group', 'consumer', 0, ['1-0'],
+                                                      [$option => $value, 'FORCE', 'JUSTID']);
+                            if ($mode !== Redis::ATOMIC)
+                                $result = $client->exec();
+                        } finally {
+                            restore_error_handler();
+                        }
+                        $this->assertEquals($mode === Redis::ATOMIC ? [] : [[]], $result);
+                        $client->close();
+                        $client = null;
+                        $actual = stream_get_contents($peer);
+                        fclose($peer);
+                        $peer = null;
+
+                        $args = ['XCLAIM', 'stream', 'group', 'consumer', '0', '1-0'];
+                        if ($encoded !== null)
+                            array_push($args, strtoupper($option), $encoded);
+                        array_push($args, 'FORCE', 'JUSTID');
+                        $expected = '*' . count($args) . "\r\n";
+                        foreach ($args as $arg)
+                            $expected .= '$' . strlen($arg) . "\r\n$arg\r\n";
+                        if ($mode === Redis::MULTI)
+                            $expected = "*1\r\n$5\r\nMULTI\r\n" . $expected . "*1\r\n$4\r\nEXEC\r\n";
+                        $this->assertEquals($expected, $actual);
+                        $this->assertEquals($encoded === null ? 1 : 0, count($warnings));
+                        if ($encoded === null)
+                            $this->assertStringContains("Invalid XCLAIM option '" . strtoupper($option) . "' will be ignored", $warnings[0]);
+                    }
+                }
+            }
+        } finally {
+            if ($client) $client->close();
+            if (is_resource($peer)) fclose($peer);
+            fclose($server);
+        }
+    }
+
     public function testXClaim() {
         if ( ! $this->minVersionCheck('5.0'))
             $this->markTestSkipped();
