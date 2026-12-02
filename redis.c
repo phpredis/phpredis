@@ -1074,7 +1074,11 @@ redis_process_kw_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, size_t kw_len
 
 PHP_METHOD(Redis, close)
 {
-    RedisSock *redis_sock = redis_sock_get_connected(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+    RedisSock *redis_sock;
+
+    ZEND_PARSE_PARAMETERS_NONE();
+
+    redis_sock = redis_sock_get_connected(INTERNAL_FUNCTION_PARAM_PASSTHRU);
 
     if (redis_sock_disconnect(redis_sock, 1, 1) == SUCCESS) {
         RETURN_TRUE;
@@ -1411,6 +1415,8 @@ PHP_METHOD(Redis, exec)
     int ret;
     zval z_ret = {0};
 
+    ZEND_PARSE_PARAMETERS_NONE();
+
     if ((redis_sock = redis_sock_get(getThis(), 0)) == NULL) {
         RETURN_FALSE;
     }
@@ -1559,6 +1565,8 @@ PHP_METHOD(Redis, pipeline)
 {
     RedisSock *redis_sock;
 
+    ZEND_PARSE_PARAMETERS_NONE();
+
     if ((redis_sock = redis_sock_get(getThis(), 0)) == NULL) {
         RETURN_FALSE;
     }
@@ -1693,6 +1701,8 @@ PHP_METHOD(Redis, _unpack) {
 PHP_METHOD(Redis, getLastError) {
     RedisSock *redis_sock;
 
+    ZEND_PARSE_PARAMETERS_NONE();
+
     // Grab socket
     if ((redis_sock = redis_sock_get_instance(getThis(), 1)) == NULL) {
         RETURN_NULL();
@@ -1708,6 +1718,8 @@ PHP_METHOD(Redis, getLastError) {
 PHP_METHOD(Redis, clearLastError) {
     RedisSock *redis_sock;
 
+    ZEND_PARSE_PARAMETERS_NONE();
+
     // Grab socket
     if ((redis_sock = redis_sock_get_instance(getThis(), 1)) == NULL) {
         RETURN_TRUE;
@@ -1720,6 +1732,8 @@ PHP_METHOD(Redis, clearLastError) {
 
 PHP_METHOD(Redis, getMode) {
     RedisSock *redis_sock;
+
+    ZEND_PARSE_PARAMETERS_NONE();
 
     /* Grab socket */
     if ((redis_sock = redis_sock_get_instance(getThis(), 0)) == NULL) {
@@ -1757,6 +1771,8 @@ PHP_METHOD(Redis, isConnected) {
 PHP_METHOD(Redis, getHost) {
     RedisSock *redis_sock;
 
+    ZEND_PARSE_PARAMETERS_NONE();
+
     if((redis_sock = redis_sock_get_connected(INTERNAL_FUNCTION_PARAM_PASSTHRU))) {
         RETURN_STRINGL(ZSTR_VAL(redis_sock->host), ZSTR_LEN(redis_sock->host));
     } else {
@@ -1766,6 +1782,8 @@ PHP_METHOD(Redis, getHost) {
 
 PHP_METHOD(Redis, getPort) {
     RedisSock *redis_sock;
+
+    ZEND_PARSE_PARAMETERS_NONE();
 
     if((redis_sock = redis_sock_get_connected(INTERNAL_FUNCTION_PARAM_PASSTHRU))) {
         /* Return our port */
@@ -1810,6 +1828,8 @@ PHP_METHOD(Redis, serverVersion) {
 PHP_METHOD(Redis, getDBNum) {
     RedisSock *redis_sock;
 
+    ZEND_PARSE_PARAMETERS_NONE();
+
     if((redis_sock = redis_sock_get_connected(INTERNAL_FUNCTION_PARAM_PASSTHRU))) {
         /* Return our db number */
         RETURN_LONG(redis_sock->dbNumber);
@@ -1844,6 +1864,8 @@ PHP_METHOD(Redis, clearTransferredBytes) {
 PHP_METHOD(Redis, getTimeout) {
     RedisSock *redis_sock;
 
+    ZEND_PARSE_PARAMETERS_NONE();
+
     if((redis_sock = redis_sock_get_connected(INTERNAL_FUNCTION_PARAM_PASSTHRU))) {
         RETURN_DOUBLE(redis_sock->timeout);
     } else {
@@ -1854,6 +1876,8 @@ PHP_METHOD(Redis, getTimeout) {
 PHP_METHOD(Redis, getReadTimeout) {
     RedisSock *redis_sock;
 
+    ZEND_PARSE_PARAMETERS_NONE();
+
     if((redis_sock = redis_sock_get_connected(INTERNAL_FUNCTION_PARAM_PASSTHRU))) {
         RETURN_DOUBLE(redis_sock->read_timeout);
     } else {
@@ -1863,6 +1887,8 @@ PHP_METHOD(Redis, getReadTimeout) {
 
 PHP_METHOD(Redis, getPersistentID) {
     RedisSock *redis_sock;
+
+    ZEND_PARSE_PARAMETERS_NONE();
 
     if ((redis_sock = redis_sock_get_connected(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL) {
         RETURN_FALSE;
@@ -1876,9 +1902,7 @@ PHP_METHOD(Redis, getAuth) {
     RedisSock *redis_sock;
     zval zret;
 
-    if (zend_parse_parameters_none() == FAILURE) {
-        RETURN_FALSE;
-    }
+    ZEND_PARSE_PARAMETERS_NONE();
 
     redis_sock = redis_sock_get_connected(INTERNAL_FUNCTION_PARAM_PASSTHRU);
     if (redis_sock == NULL)

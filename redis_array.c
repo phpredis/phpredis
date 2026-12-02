@@ -155,6 +155,16 @@ redis_array_get(zval *id)
     return NULL;
 }
 
+static RedisArray *
+redis_array_get_no_args(INTERNAL_FUNCTION_PARAMETERS)
+{
+    if (zend_parse_parameters_none() == FAILURE) {
+        return NULL;
+    }
+
+    return redis_array_get(getThis());
+}
+
 /* {{{ proto RedisArray RedisArray::__construct()
     Public constructor */
 PHP_METHOD(RedisArray, __construct)
@@ -371,7 +381,7 @@ PHP_METHOD(RedisArray, _hosts)
     int i;
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL) {
         RETURN_FALSE;
     }
 
@@ -429,7 +439,7 @@ PHP_METHOD(RedisArray, _function)
 {
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL) {
         RETURN_FALSE;
     }
 
@@ -440,7 +450,7 @@ PHP_METHOD(RedisArray, _distributor)
 {
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL) {
         RETURN_FALSE;
     }
 
@@ -475,7 +485,7 @@ PHP_METHOD(RedisArray, _continuum)
     zval z_ret;
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL) {
         RETURN_FALSE;
     }
 
@@ -516,7 +526,7 @@ multihost_distribute(INTERNAL_FUNCTION_PARAMETERS, const char *method_name)
     zval z_fun;
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL) {
         RETURN_FALSE;
     }
 
@@ -1225,7 +1235,7 @@ PHP_METHOD(RedisArray, exec)
 {
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL || !ra->z_multi_exec) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL || !ra->z_multi_exec) {
         RETURN_FALSE;
     }
 
@@ -1240,7 +1250,7 @@ PHP_METHOD(RedisArray, discard)
 {
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL || !ra->z_multi_exec) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL || !ra->z_multi_exec) {
         RETURN_FALSE;
     }
 
@@ -1255,7 +1265,7 @@ PHP_METHOD(RedisArray, unwatch)
 {
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL || !ra->z_multi_exec) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL || !ra->z_multi_exec) {
         RETURN_FALSE;
     }
 
