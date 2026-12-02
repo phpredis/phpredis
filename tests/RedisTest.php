@@ -10973,6 +10973,26 @@ class Redis_Test extends TestSuite {
         $this->assertNotEquals('firstProcess', $runner->getData());
     }
 
+    public function testSession_negativeLockRetries() {
+        $this->testRequiresMode('cli');
+
+        if ($this->sessionSaveHandler() == 'rediscluster')
+            $this->markTestSkipped('Requires the standalone Redis session handler');
+
+        foreach ([-2, PHP_INT_MIN] as $retries) {
+            $runner = $this->sessionRunner()->lockRetries($retries)->data('unexpected');
+
+            try {
+                /* Even an uncontended lock must not be acquired below -1. */
+                $this->assertSessionRunnerResult($runner, false);
+                $this->assertKeyMissing($runner->getSessionKey());
+                $this->assertKeyMissing($runner->getSessionLockKey());
+            } finally {
+                $this->redis->del($runner->getSessionKey(), $runner->getSessionLockKey());
+            }
+        }
+    }
+
     public function testSession_correctLockRetryCount() {
         $this->testRequiresMode('cli');
 

@@ -370,6 +370,8 @@ lock_acquire(redis_pool *pool, RedisSock *redis_sock) {
     retries = zend_ini_long_literal("redis.session.lock_retries");
     if (retries == 0) {
         retries = 100;
+    } else if (retries < -1) {
+        return FAILURE;
     }
 
     /* How long should the lock live (in seconds) */
