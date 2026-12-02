@@ -476,13 +476,12 @@ get_del_result(RedisSock *redis_sock, const char *reply, int len)
 
     if (reply == NULL) {
         if (redis_sock->err) {
-            php_error_docref(NULL, E_WARNING, "%s", ZSTR_VAL(redis_sock->err));
             nocmd = zend_string_starts_with_cstr(redis_sock->err,
                                                  ZEND_STRL(NOCMD_PFX));
-            redis_sock_clear_err(redis_sock);
         }
         return nocmd ? DEL_NO_CMD : DEL_FAILURE;
-    } else if (len == 4 && !redis_strncmp(reply, ZEND_STRL(":1"))) {
+    } else if (len == 2 && reply[0] == ':' && (reply[1] == '0' || reply[1] == '1')) {
+        /* Either we deleted the lock or we no longer own it. */
         return DEL_SUCCESS;
     } else {
         return DEL_FAILURE;
@@ -584,9 +583,9 @@ static lockDelCmd lock_release_cmd(void) {
 
     if (cmd == NULL) {
         return LOCK_DEL_EVAL;
-    } else if (redis_strncasecmp(cmd, ZEND_STRL("DELEX")) == 0) {
+    } else if (strcasecmp(cmd, "DELEX") == 0) {
         return LOCK_DEL_DELEX;
-    } else if (redis_strncasecmp(cmd, ZEND_STRL("DELIFEQ")) == 0) {
+    } else if (strcasecmp(cmd, "DELIFEQ") == 0) {
         return LOCK_DEL_DELIFEQ;
     }
 
@@ -597,7 +596,7 @@ static void
 lock_release(RedisSock *redis_sock, redis_session_lock_status *status) {
     delResult res = DEL_NO_CMD;
 
-    if (status->lock_key == NULL)
+    if (!status->is_locked || status->lock_key == NULL)
         return;
 
     switch (lock_release_cmd()) {
@@ -612,8 +611,20 @@ lock_release(RedisSock *redis_sock, redis_session_lock_status *status) {
     }
 
     /* If res == DEL_NO_CMD LUA is selected or the new command didn't exist */
-    if (res == DEL_NO_CMD)
+    if (res == DEL_NO_CMD) {
+        redis_sock_clear_err(redis_sock);
         lock_release_lua(redis_sock, status);
+    } else if (res == DEL_SUCCESS) {
+        status->is_locked = 0;
+    } else {
+        if (redis_sock->err) {
+            php_error_docref(NULL, E_WARNING, "Failed to release session lock: %s",
+                            ZSTR_VAL(redis_sock->err));
+            redis_sock_clear_err(redis_sock);
+        } else {
+            php_error_docref(NULL, E_WARNING, "Failed to release session lock");
+        }
+    }
 }
 
 /* {{{ PS_OPEN_FUNC */
