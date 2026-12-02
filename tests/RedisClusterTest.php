@@ -1576,6 +1576,69 @@ class Redis_Cluster_Test extends Redis_Test {
         }
     }
 
+    public function testAskTargetsDoNotBecomeMasters() {
+        if ($this->getRedisClusterClass() !== RedisCluster::class)
+            $this->markTestSkipped('Exercises PhpRedis ASK node bookkeeping');
+        if (!function_exists('proc_open'))
+            $this->markTestSkipped('Requires proc_open for the simulated cluster');
+
+        foreach ([false, true] as $known) {
+            foreach ([false, true] as $persistent) {
+                foreach ([false, true] as $promote) {
+                    $process = proc_open([
+                        PHP_BINARY, '-n', __DIR__ . '/clusterAskRedirect.php',
+                        $known ? 'known' : 'unknown',
+                    ], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+                    $this->assertTrue(is_resource($process));
+                    stream_set_timeout($pipes[1], 15);
+                    $client = null;
+                    try {
+                        $nodes = json_decode(fgets($pipes[1]), true);
+                        $this->assertIsArray($nodes, 2);
+                        $client = new RedisCluster(null, [implode(':', $nodes[0])], 1, 1, $persistent);
+                        $masters = $known ? $nodes : [$nodes[0]];
+                        $this->assertEquals($masters, $client->_masters());
+                        for ($i = 0; $i < 2; $i++)
+                            $this->assertEquals('target-value', $client->get('{foo}:ask'));
+
+                        $keys = $client->keys('*');
+                        $after_ask = $client->_masters();
+                        $this->assertEqualsCanonicalizing($known ? ['primary-key', 'target-key'] : ['primary-key'], $keys);
+                        $this->assertEquals($masters, $after_ask);
+                        foreach ($after_ask as $node)
+                            $this->assertIsArray($client->info($node));
+
+                        if ($promote) {
+                            // A MOVED redirect promotes the same cached target to a real master.
+                            $this->assertEquals('target-value', $client->get('{foo}:moved'));
+                            $this->assertEquals($nodes, $client->_masters());
+                            $this->assertEqualsCanonicalizing(['primary-key', 'target-key'], $client->keys('*'));
+                            foreach ($client->_masters() as $node)
+                                $this->assertIsArray($client->info($node));
+                            $this->assertEquals('target-value', $client->get('{foo}:ask'));
+                        }
+                        unset($client);
+                        fwrite($pipes[0], "stop\n");
+                        $stats = json_decode(fgets($pipes[1]), true);
+                        $this->assertEquals(2, $stats['asking']);
+                        $this->assertEquals(1, $stats['connections'][1]);
+                        $rounds = $promote ? 2 : 1;
+                        $this->assertEquals([$rounds, $known ? $rounds : (int)$promote], $stats['keys']);
+                    } finally {
+                        unset($client);
+                        fclose($pipes[0]);
+                        proc_terminate($process);
+                        fclose($pipes[1]);
+                        $stderr = stream_get_contents($pipes[2]);
+                        fclose($pipes[2]);
+                        proc_close($process);
+                        $this->assertEquals('', $stderr);
+                    }
+                }
+            }
+        }
+    }
+
     public function testReadonlyFailureDoesNotLeakException() {
         if ($this->getRedisClusterClass() !== RedisCluster::class)
             $this->markTestSkipped('Exercises PhpRedis control-reply failure handling');
