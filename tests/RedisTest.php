@@ -11271,6 +11271,10 @@ class Redis_Test extends TestSuite {
             'verify_peer_name' => false,
             'verify_peer' => false,
         ]];
+        // shortcut: avoid PHP bug #79501 until the test matrix requires PHP 8.2.19/8.3.6.
+        if (PHP_VERSION_ID < 80219 || (PHP_VERSION_ID >= 80300 && PHP_VERSION_ID < 80306)) {
+            $context['stream']['crypto_method'] = STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT;
+        }
         if ($this->getAuth()) {
             $context['auth'] = $this->getAuth();
         }
