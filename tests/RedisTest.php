@@ -9265,7 +9265,9 @@ class Redis_Test extends TestSuite {
                 $threw = false;
                 try {
                     $this->redis->xRead([$key => '0-0'], -1, -1, 'extra');
-                } catch (ArgumentCountError $ex) {
+                } catch (ArgumentCountError | ErrorException $ex) {
+                    /* PHP 7 reports argument-count errors as warnings. */
+                    $this->assertStringContains('expects at most 3 ', $ex->getMessage());
                     $threw = true;
                 }
                 $this->assertTrue($threw);
