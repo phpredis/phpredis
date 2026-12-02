@@ -5,6 +5,26 @@ All changes to phpredis will be documented in this file.
 We're basing this format on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and PhpRedis adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+# [6.4.0RC3] - Unreleased
+
+## Compatibility notice: SCAN_PREFIX with omitted or null patterns
+
+**When upgrading from 6.3.0, pass an explicit pattern if you rely on prefix filtering in SCAN calls.**
+
+With `OPT_SCAN` including `Redis::SCAN_PREFIX` and `OPT_PREFIX` set, `Redis::scan()`,
+`sScan()`, `hScan()`, and `zScan()` now omit the `MATCH` filter when the pattern is
+omitted or `null`. Results can therefore include keys, members, or hash fields
+outside the configured prefix. The collection key passed to `sScan()`, `hScan()`,
+or `zScan()` is still prefixed normally.
+
+In 6.3.0, a prefix such as `app:` produced `MATCH app:` in this case, matching
+only the literal `app:` entry, **not** all entries beginning with `app:`.
+`RedisCluster` retains that earlier behavior in 6.4.0.
+
+- Pass `'*'` explicitly to match entries beginning with the prefix, for example
+  `$redis->scan($iterator, '*')` produces `MATCH app:*` with prefix `app:`.
+- Pass `''` explicitly to retain the earlier prefix-only pattern (`MATCH app:`).
+
 # [6.4.0RC2] - 2026-11-30 ([GitHub](https://github.com/phpredis/phpredis/releases/tag/6.4.0RC2), [PECL](https://pecl.php.net/package/redis/6.4.0RC2))
 
 This release candidate fixes two issues found after 6.4.0RC1 and includes documentation and test improvements. See [6.4.0RC1](#640rc1---2026-11-23-github-pecl) for the full list of changes since 6.3.0.
