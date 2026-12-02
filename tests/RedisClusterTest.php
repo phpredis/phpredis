@@ -1585,10 +1585,10 @@ class Redis_Cluster_Test extends Redis_Test {
         foreach ([false, true] as $known) {
             foreach ([false, true] as $persistent) {
                 foreach ([false, true] as $promote) {
-                    $process = proc_open([
-                        PHP_BINARY, '-n', __DIR__ . '/clusterAskRedirect.php',
-                        $known ? 'known' : 'unknown',
-                    ], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+                    $cmd = SessionHelpers\PhpSpawner::cmd('clusterAskRedirect.php') .
+                           ($known ? 'known' : 'unknown');
+                    $process = proc_open($cmd,
+                        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
                     $this->assertTrue(is_resource($process));
                     stream_set_timeout($pipes[1], 15);
                     $client = null;
@@ -1650,10 +1650,10 @@ class Redis_Cluster_Test extends Redis_Test {
         foreach ($strategies as $strategy) {
             foreach (['eof', 'timeout', 'malformed'] as $failure) {
                 foreach ([false, true] as $allFail) {
-                    $process = proc_open([
-                        PHP_BINARY, '-n', __DIR__ . '/clusterReadonlyFailover.php',
-                        $failure, $allFail ? 'all' : 'first',
-                    ], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+                    $cmd = SessionHelpers\PhpSpawner::cmd('clusterReadonlyFailover.php') .
+                           escapeshellarg($failure) . ' ' . ($allFail ? 'all' : 'first');
+                    $process = proc_open($cmd,
+                        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
                     $this->assertTrue(is_resource($process));
                     fclose($pipes[0]);
                     stream_set_timeout($pipes[1], 10);
