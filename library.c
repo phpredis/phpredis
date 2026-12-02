@@ -3463,8 +3463,8 @@ static int redis_sock_connect_impl(RedisSock *redis_sock, zend_bool fresh)
     ConnectionPool *p = NULL;
     php_stream_context *ctx;
 
-    // Monotonically incrementing persistent id counter
-    static unsigned long long counter = 0;
+    /* Persistent stream IDs only need to be unique within EG(persistent_list). */
+    ZEND_TLS unsigned long long counter = 0;
 
     if (redis_sock->stream != NULL) {
         redis_sock_disconnect(redis_sock, 0, 1);
