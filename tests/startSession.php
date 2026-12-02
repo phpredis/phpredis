@@ -1,6 +1,6 @@
 <?php
 // Exit codes: 0 success, 1 session failure, 2 invalid setup.
-error_reporting(E_ERROR | E_WARNING);
+error_reporting(E_ERROR | E_WARNING | E_NOTICE);
 
 $opt = getopt('', [
     'handler:', 'save-path:', 'id:', 'sleep:', 'max-execution-time:' ,
