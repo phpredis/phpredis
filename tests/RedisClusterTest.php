@@ -1937,6 +1937,11 @@ class Redis_Cluster_Test extends Redis_Test {
         $this->redis->setOption(Redis::OPT_NULL_MULTIBULK_AS_NULL, false);
     }
 
+    public function testWaitInvalidNode() {
+        $this->assertFalse(@$this->redis->wait([], 0, 0));
+        $this->assertFalse(@$this->redis->waitaof([], 0, 0, 0));
+    }
+
     protected function execWaitAOF() {
         return $this->redis->waitaof(uniqid(), 0, 0, 0);
     }
