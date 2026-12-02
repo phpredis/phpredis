@@ -10256,6 +10256,62 @@ class Redis_Test extends TestSuite {
         $this->assertKeyMissing($runner->getSessionLockKey());
     }
 
+    public function testSession_lockReleaseCommands() {
+        $this->testRequiresMode('cli');
+        if ($this->sessionSaveHandler() !== 'redis')
+            $this->markTestSkipped('Requires the Redis session handler');
+        if (!function_exists('proc_open'))
+            $this->markTestSkipped('Requires proc_open for the session reply fixture');
+
+        foreach (['dElEx', 'dElIfEq', 'DELEX-extra', 'DELIFEQ-extra'] as $command) {
+            $invalid_name = strpos($command, '-') !== false;
+            $scenarios = $invalid_name ? ['deleted'] :
+                         ['deleted', 'not-owner', 'busy', 'unknown', 'error', 'empty',
+                          'invalid', 'overlong', 'disconnect'];
+            foreach ($scenarios as $scenario) {
+                $cmd = SessionHelpers\PhpSpawner::cmd('sessionLockRelease.php') .
+                       escapeshellarg($command) . ' ' . escapeshellarg($scenario);
+                $output = [];
+                exec($cmd . ' 2>&1', $output, $exit_code);
+                $output = implode("\n", $output);
+                if ($exit_code !== 0)
+                    $this->externalCmdFailure($cmd, $output, 'Session release fixture failed', $exit_code);
+                $result = json_decode($output, true);
+                $this->assertIsArray($result);
+                $client = $result['client'];
+                $this->assertTrue($client['started']);
+                $commands = ['SET', 'GET', strtoupper($command)];
+                if ($invalid_name)
+                    $commands = ['SET', 'GET', 'EVALSHA', 'EVAL'];
+                if ($scenario === 'busy') {
+                    $commands = ['SET', 'SET', 'GET', 'DEL'];
+                    $this->assertEquals(1, count($client['warnings']));
+                    $this->assertStringContains('session will be read only', $client['warnings'][0]);
+                } elseif ($scenario === 'unknown') {
+                    $commands = array_merge($commands, ['EVALSHA', 'EVAL']);
+                    $this->assertEquals([], $client['warnings']);
+                } elseif (in_array($scenario, ['deleted', 'not-owner'], true)) {
+                    $commands[] = 'DEL';
+                    $this->assertEquals([], $client['warnings']);
+                } elseif ($scenario === 'disconnect') {
+                    $this->assertEquals([], $client['warnings']);
+                } else {
+                    $this->assertEquals(1, count($client['warnings']));
+                    $this->assertStringContains('Failed to release session lock', $client['warnings'][0]);
+                    if ($scenario === 'error')
+                        $this->assertStringContains('release denied', $client['warnings'][0]);
+                }
+                $this->assertEquals($commands, $result['commands']);
+                if ($scenario === 'disconnect') {
+                    $this->assertIsString($client['exception']);
+                } else {
+                    $this->assertNull($client['exception']);
+                    $this->assertTrue($client['closed']);
+                }
+            }
+        }
+    }
+
     public function testSession_unsignedWeightedSelection() {
         $this->testRequiresMode('cli');
         if ($this->sessionSaveHandler() !== 'redis')
