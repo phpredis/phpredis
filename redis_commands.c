@@ -2213,6 +2213,141 @@ static zend_bool zstr_to_expiry_type(redisExpiryType *dst, const zend_string *sr
     return 1;
 }
 
+static RedisCmd *redis_cmd_finish_set_members(RedisCmd *cmd, HashTable *members) {
+    zval *member;
+
+    redis_cmd_cat_literal(cmd, "MEMBERS");
+    redis_cmd_cat_long(cmd, zend_hash_num_elements(members));
+    ZEND_HASH_FOREACH_VAL(members, member) {
+        ZVAL_DEREF(member);
+        redis_cmd_cat_zval(cmd, member);
+        if (UNEXPECTED(EG(exception))) {
+            redis_cmd_free(cmd);
+            return NULL;
+        }
+    } ZEND_HASH_FOREACH_END();
+
+    return cmd;
+}
+
+RedisCmd *redis_sexpire_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
+                          const char *kw, size_t kw_len)
+{
+    zend_string *key, *mode = NULL;
+    HashTable *members;
+    zend_long ttl;
+    RedisCmd *cmd;
+
+    ZEND_PARSE_PARAMETERS_START(3, 4)
+        Z_PARAM_STR(key)
+        Z_PARAM_LONG(ttl)
+        Z_PARAM_ARRAY_HT(members)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_STR_OR_NULL(mode)
+    ZEND_PARSE_PARAMETERS_END_EX(return NULL);
+
+    if (zend_hash_num_elements(members) == 0) {
+        php_error_docref(NULL, E_WARNING, "Must pass at least one member");
+        return NULL;
+    }
+
+    cmd = redis_cmd_create(redis_sock, kw, kw_len);
+    redis_cmd_cat_key_zstr(cmd, key);
+    redis_cmd_cat_long(cmd, ttl);
+    redis_cmd_cat_zstr_if(cmd, mode, mode);
+    return redis_cmd_finish_set_members(cmd, members);
+}
+
+RedisCmd *redis_sttl_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
+                        const char *kw, size_t kw_len)
+{
+    zend_string *key;
+    HashTable *members;
+    RedisCmd *cmd;
+
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+        Z_PARAM_STR(key)
+        Z_PARAM_ARRAY_HT(members)
+    ZEND_PARSE_PARAMETERS_END_EX(return NULL);
+
+    if (zend_hash_num_elements(members) == 0) {
+        php_error_docref(NULL, E_WARNING, "Must pass at least one member");
+        return NULL;
+    }
+
+    cmd = redis_cmd_create(redis_sock, kw, kw_len);
+    redis_cmd_cat_key_zstr(cmd, key);
+    return redis_cmd_finish_set_members(cmd, members);
+}
+
+RedisCmd *redis_saddex_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
+                          const char *kw, size_t kw_len)
+{
+    HashTable *members, *options = NULL;
+    zend_string *key, *option, *mode = NULL, *expiry = NULL;
+    zend_long ttl = 0;
+    zend_bool keepttl = 0;
+    redisExpiryType expiry_type;
+    RedisCmd *cmd;
+    zval *value;
+
+    ZEND_PARSE_PARAMETERS_START(2, 3)
+        Z_PARAM_STR(key)
+        Z_PARAM_ARRAY_HT(members)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_ARRAY_HT_OR_NULL(options)
+    ZEND_PARSE_PARAMETERS_END_EX(return NULL);
+
+    if (zend_hash_num_elements(members) == 0) {
+        php_error_docref(NULL, E_WARNING, "Must pass at least one member");
+        return NULL;
+    }
+
+    if (options != NULL) {
+        ZEND_HASH_FOREACH_STR_KEY_VAL(options, option, value) {
+            ZVAL_DEREF(value);
+            if (option != NULL && zstr_to_expiry_type(&expiry_type, option)) {
+                if (expiry != NULL || Z_TYPE_P(value) != IS_LONG || Z_LVAL_P(value) < 0)
+                    goto invalid_options;
+                expiry = option;
+                ttl = Z_LVAL_P(value);
+            } else if (option == NULL && Z_TYPE_P(value) == IS_STRING) {
+                option = Z_STR_P(value);
+                if (zend_string_equals_literal_ci(option, "MNX") ||
+                    zend_string_equals_literal_ci(option, "MXX")) {
+                    if (mode != NULL)
+                        goto invalid_options;
+                    mode = option;
+                } else if (zend_string_equals_literal_ci(option, "KEEPTTL") && !keepttl) {
+                    keepttl = 1;
+                } else {
+                    goto invalid_options;
+                }
+            } else {
+                goto invalid_options;
+            }
+        } ZEND_HASH_FOREACH_END();
+    }
+
+    if (expiry != NULL && keepttl)
+        goto invalid_options;
+
+    cmd = redis_cmd_create(redis_sock, kw, kw_len);
+    redis_cmd_cat_key_zstr(cmd, key);
+    redis_cmd_cat_zstr_if(cmd, mode, mode);
+    if (expiry != NULL) {
+        redis_cmd_cat_zstr(cmd, expiry);
+        redis_cmd_cat_long(cmd, ttl);
+    } else if (keepttl) {
+        redis_cmd_cat_literal(cmd, "KEEPTTL");
+    }
+    return redis_cmd_finish_set_members(cmd, members);
+
+invalid_options:
+    php_error_docref(NULL, E_WARNING, "Invalid SADDEX options");
+    return NULL;
+}
+
 static zend_bool zstr_to_eq_type(redisEqType *dst, const zend_string *src) {
     if (zend_string_equals_literal_ci(src, "IFEQ")) {
         *dst = REDIS_IFEQ;

@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 9c939e58263ae825a3bf79e33b1027ac2d49e76b */
+ * Stub hash: caff40f5e7fb29b0af890568a4181205616f6130 */
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_class_RedisCluster___construct, 0, 0, 1)
 	ZEND_ARG_INFO(0, name)
@@ -701,6 +701,48 @@ ZEND_BEGIN_ARG_INFO_EX(arginfo_class_RedisCluster_saddarray, 0, 0, 2)
 	ZEND_ARG_INFO(0, values)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_INFO_EX(arginfo_class_RedisCluster_saddex, 0, 0, 2)
+	ZEND_ARG_INFO(0, key)
+	ZEND_ARG_INFO(0, members)
+	ZEND_ARG_INFO(0, options)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_INFO_EX(arginfo_class_RedisCluster_sexpire, 0, 0, 3)
+	ZEND_ARG_INFO(0, key)
+	ZEND_ARG_INFO(0, ttl)
+	ZEND_ARG_INFO(0, members)
+	ZEND_ARG_INFO(0, mode)
+ZEND_END_ARG_INFO()
+
+#define arginfo_class_RedisCluster_spexpire arginfo_class_RedisCluster_sexpire
+
+ZEND_BEGIN_ARG_INFO_EX(arginfo_class_RedisCluster_sexpireat, 0, 0, 3)
+	ZEND_ARG_INFO(0, key)
+	ZEND_ARG_INFO(0, time)
+	ZEND_ARG_INFO(0, members)
+	ZEND_ARG_INFO(0, mode)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_INFO_EX(arginfo_class_RedisCluster_spexpireat, 0, 0, 3)
+	ZEND_ARG_INFO(0, key)
+	ZEND_ARG_INFO(0, mstime)
+	ZEND_ARG_INFO(0, members)
+	ZEND_ARG_INFO(0, mode)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_INFO_EX(arginfo_class_RedisCluster_sttl, 0, 0, 2)
+	ZEND_ARG_INFO(0, key)
+	ZEND_ARG_INFO(0, members)
+ZEND_END_ARG_INFO()
+
+#define arginfo_class_RedisCluster_spttl arginfo_class_RedisCluster_sttl
+
+#define arginfo_class_RedisCluster_sexpiretime arginfo_class_RedisCluster_sttl
+
+#define arginfo_class_RedisCluster_spexpiretime arginfo_class_RedisCluster_sttl
+
+#define arginfo_class_RedisCluster_spersist arginfo_class_RedisCluster_sttl
+
 #define arginfo_class_RedisCluster_save arginfo_class_RedisCluster_bgrewriteaof
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_class_RedisCluster_scan, 0, 0, 2)
@@ -1281,6 +1323,16 @@ ZEND_METHOD(RedisCluster, rpush);
 ZEND_METHOD(RedisCluster, rpushx);
 ZEND_METHOD(RedisCluster, sadd);
 ZEND_METHOD(RedisCluster, saddarray);
+ZEND_METHOD(RedisCluster, saddex);
+ZEND_METHOD(RedisCluster, sexpire);
+ZEND_METHOD(RedisCluster, spexpire);
+ZEND_METHOD(RedisCluster, sexpireat);
+ZEND_METHOD(RedisCluster, spexpireat);
+ZEND_METHOD(RedisCluster, sttl);
+ZEND_METHOD(RedisCluster, spttl);
+ZEND_METHOD(RedisCluster, sexpiretime);
+ZEND_METHOD(RedisCluster, spexpiretime);
+ZEND_METHOD(RedisCluster, spersist);
 ZEND_METHOD(RedisCluster, save);
 ZEND_METHOD(RedisCluster, scan);
 ZEND_METHOD(RedisCluster, scard);
@@ -1557,6 +1609,16 @@ static const zend_function_entry class_RedisCluster_methods[] = {
 	ZEND_ME(RedisCluster, rpushx, arginfo_class_RedisCluster_rpushx, ZEND_ACC_PUBLIC)
 	ZEND_ME(RedisCluster, sadd, arginfo_class_RedisCluster_sadd, ZEND_ACC_PUBLIC)
 	ZEND_ME(RedisCluster, saddarray, arginfo_class_RedisCluster_saddarray, ZEND_ACC_PUBLIC)
+	ZEND_ME(RedisCluster, saddex, arginfo_class_RedisCluster_saddex, ZEND_ACC_PUBLIC)
+	ZEND_ME(RedisCluster, sexpire, arginfo_class_RedisCluster_sexpire, ZEND_ACC_PUBLIC)
+	ZEND_ME(RedisCluster, spexpire, arginfo_class_RedisCluster_spexpire, ZEND_ACC_PUBLIC)
+	ZEND_ME(RedisCluster, sexpireat, arginfo_class_RedisCluster_sexpireat, ZEND_ACC_PUBLIC)
+	ZEND_ME(RedisCluster, spexpireat, arginfo_class_RedisCluster_spexpireat, ZEND_ACC_PUBLIC)
+	ZEND_ME(RedisCluster, sttl, arginfo_class_RedisCluster_sttl, ZEND_ACC_PUBLIC)
+	ZEND_ME(RedisCluster, spttl, arginfo_class_RedisCluster_spttl, ZEND_ACC_PUBLIC)
+	ZEND_ME(RedisCluster, sexpiretime, arginfo_class_RedisCluster_sexpiretime, ZEND_ACC_PUBLIC)
+	ZEND_ME(RedisCluster, spexpiretime, arginfo_class_RedisCluster_spexpiretime, ZEND_ACC_PUBLIC)
+	ZEND_ME(RedisCluster, spersist, arginfo_class_RedisCluster_spersist, ZEND_ACC_PUBLIC)
 	ZEND_ME(RedisCluster, save, arginfo_class_RedisCluster_save, ZEND_ACC_PUBLIC)
 	ZEND_ME(RedisCluster, scan, arginfo_class_RedisCluster_scan, ZEND_ACC_PUBLIC)
 	ZEND_ME(RedisCluster, scard, arginfo_class_RedisCluster_scard, ZEND_ACC_PUBLIC)
