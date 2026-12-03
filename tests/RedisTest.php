@@ -4686,6 +4686,63 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    /* Real Redis never embeds LOADING etc. inside an array, but proxies that fan
+       out MGET can. A throwing element error abandons the rest of the reply, so
+       we must disconnect rather than leave it for the next command. */
+    public function testThrowingErrorInsideArrayDisconnects() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis RESP2 reply handling');
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        [$host, $port] = explode(':', stream_socket_get_name($server, false));
+
+        $cases = [
+            /* [command, reply, throws] */
+            ['mget', "*3\r\n$5\r\nfirst\r\n-LOADING simulated\r\n$5\r\nstale\r\n", true],
+            ['hgetall', "*4\r\n$1\r\nk\r\n-LOADING simulated\r\n$1\r\nx\r\n$5\r\nstale\r\n", true],
+            /* Non-throwing element errors still become false and keep the link */
+            ['mget', "*3\r\n$5\r\nfirst\r\n-WRONGTYPE simulated\r\n$5\r\nstale\r\n", false],
+        ];
+
+        try {
+            foreach ([Redis::ATOMIC, Redis::PIPELINE, Redis::MULTI] as $mode) {
+                foreach ($cases as [$command, $reply, $throws]) {
+                    $client = new Redis();
+                    $peer = null;
+                    try {
+                        $this->assertTrue($client->connect($host, (int)$port, 1, null, 0, 1));
+                        $peer = stream_socket_accept($server, 1);
+                        $this->assertTrue(is_resource($peer));
+                        $wire = $mode == Redis::MULTI ? "+OK\r\n+QUEUED\r\n*1\r\n" : '';
+                        $wire .= $reply . "$5\r\nfresh\r\n";
+                        $this->assertEquals(strlen($wire), fwrite($peer, $wire));
+
+                        $run = function ($client) use ($mode, $command) {
+                            if ($mode != Redis::ATOMIC) $client->multi($mode);
+                            $res = $command == 'mget' ? $client->mget(['a', 'b', 'c'])
+                                                      : $client->hgetall('h');
+                            return $mode == Redis::ATOMIC ? $res : $client->exec()[0];
+                        };
+
+                        if ($throws) {
+                            $this->assertThrowsMatch($client, $run, '/LOADING simulated/');
+                            $this->assertFalse($client->isConnected());
+                        } else {
+                            $this->assertEquals(['first', false, 'stale'], $run($client));
+                            $this->assertEquals('fresh', $client->get('probe'));
+                        }
+                    } finally {
+                        if (is_resource($peer)) fclose($peer);
+                        unset($client);
+                    }
+                }
+            }
+        } finally {
+            fclose($server);
+        }
+    }
+
     public function testMultiEmpty()
     {
         $ret = $this->redis->multi()->exec();

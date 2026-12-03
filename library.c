@@ -4019,6 +4019,11 @@ redis_mbulk_reply_loop(RedisSock *redis_sock, zval *z_tab, int count,
         if ((zstr = redis_sock_read_zstr(redis_sock, &reply_type)) == NULL) {
             add_next_index_bool(z_tab, 0);
             if (redis_sock_read_failed(redis_sock)) {
+                /* An element error that throws (e.g. -LOADING from a proxy)
+                 * abandons the rest of the reply. Close the socket rather than
+                 * leave unread elements for the next command to consume. */
+                if (redis_sock->stream)
+                    redis_sock_disconnect(redis_sock, 1, 1);
                 return FAILURE;
             }
             continue;
