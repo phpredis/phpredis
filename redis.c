@@ -972,7 +972,8 @@ redis_process_cmd(INTERNAL_FUNCTION_PARAMETERS, redis_cmd_cb *cmd_cb,
     }
 
     cmd = cmd_cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock);
-    if (UNEXPECTED(cmd == NULL)) {
+    if (UNEXPECTED(cmd == NULL || EG(exception))) {
+        redis_cmd_free_ex(cmd, 1);
         RETURN_FALSE;
     }
 
@@ -1034,7 +1035,8 @@ redis_process_kw_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, size_t kw_len
     }
 
     cmd = cmd_cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock, kw, kw_len);
-    if (UNEXPECTED(cmd == NULL)) {
+    if (UNEXPECTED(cmd == NULL || EG(exception))) {
+        redis_cmd_free_ex(cmd, 1);
         RETURN_FALSE;
     }
 

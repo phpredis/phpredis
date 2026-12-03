@@ -11629,15 +11629,31 @@ class Redis_Test extends TestSuite {
         $this->redis->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_PHP);
 
         $obj = new class() {};
+        $modes = [Redis::ATOMIC];
+        if ($this->haveMulti()) $modes[] = Redis::MULTI;
+        if ($this->havePipeline()) $modes[] = Redis::PIPELINE;
 
-        /* PHP versions differ in how anonymous classes are named in exceptions. */
-        $this->assertThrowsMatch(null, function () use ($obj) {
-            $this->redis->set('payload', $obj);
-        });
+        foreach (['set', 'getset'] as $method) {
+            foreach ($modes as $mode) {
+                $this->assertTrue($this->redis->set('payload', 'original'));
+                if ($mode != Redis::ATOMIC) $this->redis->multi($mode);
 
-        /* Ensure extension remains stable after failure */
-        $this->assertTrue($this->redis->set('after_failure', 'ok'));
-        $this->assertEquals('ok', $this->redis->get('after_failure'));
+                /* PHP versions differ in how anonymous classes are named in exceptions. */
+                $this->assertThrowsMatch(null, function () use ($obj, $method) {
+                    $this->redis->$method('payload', $obj);
+                });
+
+                $result = $this->redis->set('after_failure', 'ok');
+                if ($mode == Redis::ATOMIC) {
+                    $this->assertTrue($result);
+                } else {
+                    $this->assertEquals([true], $this->redis->exec());
+                }
+
+                $this->assertEquals('original', $this->redis->get('payload'));
+                $this->assertEquals('ok', $this->redis->get('after_failure'));
+            }
+        }
     }
 }
 ?>
