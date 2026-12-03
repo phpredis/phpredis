@@ -3217,13 +3217,16 @@ static int mbulk_resp_loop_raw(RedisSock *redis_sock, zval *z_result,
 
     // Iterate over the number we have
     while (count--) {
-        // Read the line, which should never come back null
         line = redis_sock_read(redis_sock, &line_len);
-        if (line == NULL) return FAILURE;
-
-        // Add to our result array
-        add_next_index_stringl(z_result, line, line_len);
-        efree(line);
+        if (line != NULL) {
+            add_next_index_stringl(z_result, line, line_len);
+            efree(line);
+        } else if (redis_sock_read_failed(redis_sock)) {
+            return FAILURE;
+        } else {
+            /* NULL elements (e.g. GEOHASH misses): keep draining the reply */
+            add_next_index_bool(z_result, 0);
+        }
     }
 
     // Success!

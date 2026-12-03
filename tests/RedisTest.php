@@ -9047,6 +9047,12 @@ class Redis_Test extends TestSuite {
         $this->addCities('gk');
         $this->assertEquals($this->rawCommandArray('gk', ['geohash', 'gk', 'Chico', 'Sacramento']), $this->redis->geohash('gk', 'Chico', 'Sacramento'));
         $this->assertEquals($this->rawCommandArray('gk', ['geohash', 'gk', 'Chico']), $this->redis->geohash('gk', 'Chico'));
+
+        /* Missing members are NULL elements; the whole reply must be drained */
+        $this->redis->del('{gk}missing');
+        $this->assertEquals([false, false, false], $this->redis->geohash('{gk}missing', 'a', 'b', 'c'));
+        $this->assertTrue($this->redis->set('{gk}after', 'v'));
+        $this->assertEquals('v', $this->redis->get('{gk}after'));
     }
 
     public function testGeoDist() {
