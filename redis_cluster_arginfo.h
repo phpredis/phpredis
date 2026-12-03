@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: b6a3d4771eed1ddc9bd746a0e313ce51fb07b3d8 */
+ * Stub hash: dad4b63b0f272d15bed4b2558c0b40b347961024 */
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_class_RedisCluster___construct, 0, 0, 1)
 	ZEND_ARG_TYPE_INFO(0, name, IS_STRING, 1)
@@ -1870,6 +1870,10 @@ static zend_class_entry *register_class_RedisCluster(void)
 	zend_string *attribute_name_SensitiveParameter_func___construct_arg5_0 = zend_string_init_interned("SensitiveParameter", sizeof("SensitiveParameter") - 1, 1);
 	zend_add_parameter_attribute(zend_hash_str_find_ptr(&class_entry->function_table, "__construct", sizeof("__construct") - 1), 5, attribute_name_SensitiveParameter_func___construct_arg5_0, 0);
 	zend_string_release(attribute_name_SensitiveParameter_func___construct_arg5_0);
+
+	zend_string *attribute_name_SensitiveParameter_func___construct_arg6_0 = zend_string_init_interned("SensitiveParameter", sizeof("SensitiveParameter") - 1, 1);
+	zend_add_parameter_attribute(zend_hash_str_find_ptr(&class_entry->function_table, "__construct", sizeof("__construct") - 1), 6, attribute_name_SensitiveParameter_func___construct_arg6_0, 0);
+	zend_string_release(attribute_name_SensitiveParameter_func___construct_arg6_0);
 
 	return class_entry;
 }

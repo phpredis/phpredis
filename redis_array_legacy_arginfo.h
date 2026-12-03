@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 10b1de1b1c12ef9ca9440541d9037f280215aebe */
+ * Stub hash: 1ba326b0147b544b4bae31431412d5b2644907ab */
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_class_RedisArray___call, 0, 0, 2)
 	ZEND_ARG_INFO(0, function_name)
