@@ -8841,6 +8841,34 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    /* A disconnect while a pipelined subscribe reads its reply must not free
+     * the callback context that is still in use. */
+    public function testPipelinedSubscribeDisconnect() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis pipeline callback ownership');
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        list($host, $port) = explode(':', stream_socket_get_name($server, false));
+
+        try {
+            $client = new Redis();
+            $this->assertTrue($client->connect($host, (int)$port, 1));
+            $peer = stream_socket_accept($server, 1);
+            $this->assertTrue(is_resource($peer));
+            fwrite($peer, "*3\r\n$9\r\nsubscribe\r\n$5\r\nchan1\r\n");
+            fclose($peer);
+
+            $this->assertThrowsMatch($client, function ($client) {
+                $client->pipeline()->subscribe(['chan1'], function () {})->exec();
+            }, '/Connection/');
+            $this->assertFalse($client->isConnected());
+            $this->assertEquals(Redis::ATOMIC, $client->getMode());
+        } finally {
+            fclose($server);
+        }
+    }
+
     /* STREAMS */
 
     protected function addStreamEntries($key, $count) {
