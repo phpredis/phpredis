@@ -23,6 +23,17 @@ An application that swapped the method names to compensate must undo that swap.
 The `Redis` methods and the `zinterstore()` / `zunionstore()` methods were not
 affected by this bug.
 
+### Persistent connections in ZTS builds
+
+**Thread-safe (ZTS) builds now honor `pconnect()` and `popen()`.** In 6.3.0,
+ZTS builds such as FrankenPHP or Apache with a threaded MPM silently opened a
+new, non-persistent connection for every request. In 6.4.0, each thread reuses
+its persistent connections across requests, as NTS builds always have. As with
+any persistent connection, server-side state such as the selected database or
+a client name can now carry over to the next request on the same thread, and
+`getPersistentID()` returns the persistent ID instead of `null`. Use
+`connect()` to keep the previous behavior.
+
 ### Other intentional behavior changes
 
 - **Command metadata:** `Redis::command()` and `RedisCluster::command()` now
@@ -61,6 +72,31 @@ affected by this bug.
   client can therefore throw `RedisException` before the previous argument
   error or `false` return. Connect before invoking these methods and account
   for connection exceptions in error handling.
+- **Stream HELP replies:** `xGroup('HELP')` and `xInfo('HELP')` now return the
+  server's help lines as strings. In 6.3.0, `xGroup('HELP')` returned an array
+  of `true` values, and `xInfo('HELP')` returned `false` and left the reply
+  unread, so the next command on the connection failed.
+- **Hash field names in `hMGet()`, `hGetEx()`, and `hGetDel()`:** Only field
+  names that PHP itself treats as integers, such as `'1'`, become integer array
+  keys. Names such as `'01'`, `'+1'`, or `' 1'` stay string keys. In 6.3.0, they
+  were converted to integers, so distinct fields could overwrite each other in
+  the result.
+- **`GEOSEARCH ... WITHHASH`:** Geohashes are always returned as integers, and
+  replies with an unexpected shape return `false`. In 6.3.0, servers that send
+  the geohash as a string, such as Dragonfly, produced a `float`. On 32-bit
+  PHP, geohashes too large for an integer are returned as decimal strings.
+- **Empty collection keys with `OPT_PREFIX`:** `sScan()`, `hScan()`, and
+  `zScan()` now prefix an empty key (`''` becomes `'app:'`), matching
+  `RedisCluster` and other commands. In 6.3.0, these calls returned `false`.
+
+### C extensions built against PhpRedis
+
+Extensions that call PhpRedis's C functions must be updated:
+`ResultCallback` and `FailableResultCallback` now take a `RedisCmdCtx` by value
+instead of `void *`, `redis_sock_create()` takes a leading `RedisSockType`, and
+`redis_spprintf()`, `redis_sock_set_stream_context()`,
+`redis_key_prefix_zval()`, and `redis_get_methods()` were removed. PHP code is
+not affected.
 
 ## Compatibility notice: SCAN_PREFIX with omitted or null patterns
 
@@ -308,9 +344,6 @@ Changes since 6.3.0 add new Redis and Valkey commands, explicit reconnection API
   ([michael-grunder](https://github.com/michael-grunder))
 - Prevent backoff option overflow and handle empty keys when prefixing
   [a2936256](https://github.com/phpredis/phpredis/commit/a29362563aa88883b39d717d597ff21bbba82309)
-  ([michael-grunder](https://github.com/michael-grunder))
-- Prevent crashes by disabling cloning of `Redis`, `RedisArray`, and `RedisCluster` objects
-  [6e214c16](https://github.com/phpredis/phpredis/commit/6e214c169862af80e0215de068afc6e5c8aa7c40)
   ([michael-grunder](https://github.com/michael-grunder))
 - Avoid persistent connection ID collisions and fix a connection pool memory leak
   [730dec06](https://github.com/phpredis/phpredis/commit/730dec06b60adab297ca2acc24b69b77bae9bf2d),

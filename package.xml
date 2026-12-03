@@ -372,8 +372,6 @@ http://pear.php.net/dtd/package-2.0.xsd">
       (michael-grunder)
     * Prevent backoff option overflow and handle empty keys when prefixing
       [a2936256] (michael-grunder)
-    * Prevent crashes by disabling cloning of `Redis`, `RedisArray`, and
-      `RedisCluster` objects [6e214c16] (michael-grunder)
     * Avoid persistent connection ID collisions and fix a connection pool memory
       leak [730dec06], [d90cfdb6] (michael-grunder)
     * Prevent undefined behavior in weighted session server selection and
