@@ -6793,7 +6793,8 @@ RedisCmd *redis_xgroup_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
         return NULL;
     }
 
-    if (ZEND_NUM_ARGS() < nargs) {
+    /* ZEND_NUM_ARGS() also counts the operation itself */
+    if (ZEND_NUM_ARGS() <= nargs) {
         php_error_docref(NULL, E_WARNING, "Operation '%s' requires %d arguments", ZSTR_VAL(op), nargs);
         return NULL;
     }
