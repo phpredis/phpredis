@@ -217,6 +217,7 @@ http://pear.php.net/dtd/package-2.0.xsd">
         <file role="test" name="sessionLazyWrite.php"/>
         <file role="test" name="sessionLockRelease.php"/>
         <file role="test" name="SessionHelpers.php"/>
+        <file role="test" name="SerializationHelpers.php"/>
         <file role="test" name="make-cluster.sh"/>
         <file role="test" name="mkring.sh"/>
       </dir>
