@@ -32,7 +32,7 @@ function readCommand($peer): ?array {
 $known = $argv[1] === 'known';
 $listeners = $nodes = $peers = $owners = $asking = [];
 $stats = ['connections' => [0, 0], 'asking' => 0, 'keys' => [0, 0]];
-$moved = false;
+$moved = $drop_auth = false;
 for ($i = 0; $i < 2; $i++) {
     $listener = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
     if ($listener === false) throw new RuntimeException($errstr);
@@ -50,7 +50,29 @@ while (true) {
         throw new RuntimeException('Fixture timed out');
     foreach ($read as $stream) {
         if ($stream === STDIN) {
-            if (trim(fgets(STDIN)) !== 'stop') throw new RuntimeException('Expected stop');
+            $line = fgets(STDIN);
+            if ($line === false) break 2;  // The test gave up early
+            $line = trim($line);
+            if ($line === 'drop-target') {
+                // The ASK target goes away for good.
+                foreach (array_keys($owners, 1, true) as $id) {
+                    fclose($peers[$id]);
+                    unset($peers[$id], $owners[$id], $asking[$id]);
+                }
+                fclose($listeners[1]);
+                unset($listeners[1]);
+                echo "dropped\n";
+                flush();
+                continue 2;
+            }
+            if ($line === 'drop-auth') {
+                // Hang up on every later AUTH, as if the node failed mid-handshake.
+                $drop_auth = true;
+                echo "dropping\n";
+                flush();
+                continue 2;
+            }
+            if ($line !== 'stop') throw new RuntimeException('Expected stop');
             break 2;
         }
         $node = array_search($stream, $listeners, true);
@@ -77,6 +99,13 @@ while (true) {
             $slots = $known ? [[0, 16382, $nodes[0]], [16383, 16383, $nodes[1]]]
                             : [[0, 16383, $nodes[0]]];
             $reply = resp($slots);
+        } elseif ($args[0] === 'AUTH') {
+            if ($drop_auth) {
+                fclose($stream);
+                unset($peers[$id], $owners[$id], $asking[$id]);
+                continue;
+            }
+            $reply = "+OK\r\n";
         } elseif ($args[0] === 'ECHO') {
             $reply = resp($args[1]);
         } elseif ($args === ['ASKING']) {
