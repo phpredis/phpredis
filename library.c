@@ -1735,6 +1735,26 @@ static int geosearch_cast_double(zval *zv)
     return SUCCESS;
 }
 
+#if SIZEOF_ZEND_LONG < 8
+/* A 52-bit geohash doesn't fit in a 32-bit zend_long, so the reply parser
+ * leaves it as a decimal string. Keep it that way if it is a valid one. */
+static zend_bool geosearch_wide_hash(const zval *zv)
+{
+    const char *str = Z_STRVAL_P(zv);
+    char *end;
+
+    if (*str < '0' || *str > '9')
+        return 0;
+
+    errno = 0;
+    strtoll(str, &end, 10);
+
+    return errno == 0 && end == str + Z_STRLEN_P(zv);
+}
+#else
+#define geosearch_wide_hash(zv) 0
+#endif
+
 static int
 geosearch_cast(zval *zv, uintptr_t options)
 {
@@ -1772,12 +1792,13 @@ geosearch_cast(zval *zv, uintptr_t options)
 
         if (Z_TYPE_P(zsub) == IS_STRING) {
             if (is_numeric_string(Z_STRVAL_P(zsub), Z_STRLEN_P(zsub),
-                                  &hash, NULL, 0) != IS_LONG)
+                                  &hash, NULL, 0) == IS_LONG)
             {
+                zval_ptr_dtor_nogc(zsub);
+                ZVAL_LONG(zsub, hash);
+            } else if (!geosearch_wide_hash(zsub)) {
                 return FAILURE;
             }
-            zval_ptr_dtor_nogc(zsub);
-            ZVAL_LONG(zsub, hash);
         } else if (Z_TYPE_P(zsub) != IS_LONG) {
             return FAILURE;
         }
