@@ -9249,7 +9249,8 @@ class Redis_Test extends TestSuite {
         try {
             $this->assertFalse($this->redis->xackdel($stream, 'group', []));
             $this->assertEquals(1, $this->redis->xPending($stream, 'group')[0]);
-            $this->assertEquals([1], $this->redis->xackdel($stream, 'group', $ids, 'invalid'));
+            $this->assertFalse($this->redis->xackdel($stream, 'group', $ids, 'invalid'));
+            $this->assertEquals(1, $this->redis->xPending($stream, 'group')[0]);
             $this->assertEquals(2, count($warnings));
             $this->assertStringContains('Must pass at least one ID to acknowledge and delete', $warnings[0]);
             $this->assertStringContains("Invalid mode 'invalid'", $warnings[1]);
@@ -9530,6 +9531,14 @@ class Redis_Test extends TestSuite {
 
             $this->assertEquals([1, -1], $response);
         }
+
+        $ids = $this->addStreamEntries($stream, 1);
+        $this->assertEquals([1], $this->redis->xdelex($stream, $ids, null));
+
+        $ids = $this->addStreamEntries($stream, 1);
+        $this->assertFalse(@$this->redis->xdelex($stream, $ids, 'invalid'));
+        $this->assertEquals(1, $this->redis->xLen($stream));
+        $this->redis->del($stream);
     }
 
     public function testXTrim() {
@@ -11365,6 +11374,32 @@ class Redis_Test extends TestSuite {
                 $this->assertEquals(1, $this->redis->delex('captain', $arg));
             }
         }
+
+        $this->assertTrue($this->redis->set('captain', 'Pike'));
+        $invalid = [
+            [['if_eq' => 'Pike'], "Unknown option 'if_eq'"],
+            [['ifeq'], "Unknown option '0'"],
+            [['ifeq' => 'Pike', 'bogus' => 1], "Unknown option 'bogus'"],
+            [['ifeq' => 'Pike', 'ifne' => 'Kirk'], 'Only one comparison option may be specified'],
+        ];
+
+        foreach ($invalid as [$options, $expected]) {
+            $warnings = [];
+            set_error_handler(function ($severity, $message) use (&$warnings) {
+                $warnings[] = $message;
+                return true;
+            }, E_WARNING);
+            try {
+                $this->assertFalse($this->redis->delex('captain', $options));
+            } finally {
+                restore_error_handler();
+            }
+            $this->assertEquals(1, count($warnings));
+            $this->assertStringContains($expected, $warnings[0]);
+            $this->assertKeyEquals('Pike', 'captain');
+        }
+
+        $this->redis->del('captain');
     }
 
     public function testAnonymousClassSerializationFailure() {
