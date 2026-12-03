@@ -1390,8 +1390,9 @@ PHP_REDIS_API int cluster_reconnect(redisCluster *c) {
     } ZEND_HASH_FOREACH_END();
     socks = safe_emalloc(capacity, sizeof(*socks), 0);
 
+    /* Skip ASK-only targets. They are reopened on demand by a later ASK. */
     ZEND_HASH_FOREACH_PTR(c->nodes, node) {
-        if (node == NULL) continue;
+        if (node == NULL || !cluster_node_is_master(c, node)) continue;
         socks[count++] = node->sock;
         if (node->slaves) {
             ZEND_HASH_FOREACH_PTR(node->slaves, slave) {
@@ -1406,7 +1407,12 @@ PHP_REDIS_API int cluster_reconnect(redisCluster *c) {
     cluster_clear_error(c);
     for (size_t i = 0; i < count; i++) {
         if (redis_sock_reconnect(socks[i]) != SUCCESS) {
-            if (!EG(exception)) {
+            /* A dropped handshake throws RedisException. Report it as the
+             * documented RedisClusterException, which chains the original
+             * as its previous exception. */
+            if (!EG(exception) ||
+                !instanceof_function(EG(exception)->ce, redis_cluster_exception_ce))
+            {
                 CLUSTER_THROW_EXCEPTION(socks[i]->err ? ZSTR_VAL(socks[i]->err) :
                                         "Failed to reconnect", 0);
             }

@@ -1556,6 +1556,87 @@ class Redis_Cluster_Test extends Redis_Test {
         }
     }
 
+    public function testReconnectSkipsAskTargets() {
+        if ($this->getRedisClusterClass() !== RedisCluster::class)
+            $this->markTestSkipped('Exercises PhpRedis ASK node bookkeeping');
+        if (!function_exists('proc_open'))
+            $this->markTestSkipped('Requires proc_open for the simulated cluster');
+
+        $cmd = SessionHelpers\PhpSpawner::cmd('clusterAskRedirect.php') . 'unknown';
+        $process = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->assertTrue(is_resource($process));
+        stream_set_timeout($pipes[1], 15);
+        $client = null;
+        try {
+            $nodes = json_decode(fgets($pipes[1]), true);
+            $this->assertIsArray($nodes, 2);
+            $client = new RedisCluster(null, [implode(':', $nodes[0])], 1, 1);
+            $this->assertEquals('target-value', $client->get('{foo}:ask'));
+
+            /* An unreachable ASK-only target must not fail the reconnect. */
+            fwrite($pipes[0], "drop-target\n");
+            $this->assertEquals("dropped\n", fgets($pipes[1]));
+            $this->assertTrue($client->reconnect());
+            $this->assertEquals([$nodes[0]], $client->_masters());
+            $this->assertIsArray($client->info($nodes[0]));
+
+            unset($client);
+            fwrite($pipes[0], "stop\n");
+            $this->assertIsArray(json_decode(fgets($pipes[1]), true));
+        } finally {
+            unset($client);
+            fclose($pipes[0]);
+            proc_terminate($process);
+            fclose($pipes[1]);
+            $stderr = stream_get_contents($pipes[2]);
+            fclose($pipes[2]);
+            proc_close($process);
+            $this->assertEquals('', $stderr);
+        }
+    }
+
+    public function testReconnectHandshakeFailureClass() {
+        if ($this->getRedisClusterClass() !== RedisCluster::class)
+            $this->markTestSkipped('Exercises PhpRedis reconnect exception wrapping');
+        if (!function_exists('proc_open'))
+            $this->markTestSkipped('Requires proc_open for the simulated cluster');
+
+        $cmd = SessionHelpers\PhpSpawner::cmd('clusterAskRedirect.php') . 'unknown';
+        $process = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->assertTrue(is_resource($process));
+        stream_set_timeout($pipes[1], 15);
+        $client = null;
+        try {
+            $nodes = json_decode(fgets($pipes[1]), true);
+            $this->assertIsArray($nodes, 2);
+            $client = new RedisCluster(null, [implode(':', $nodes[0])], 1, 1, false, 'secret');
+            $this->assertIsArray($client->info($nodes[0]));
+
+            fwrite($pipes[0], "drop-auth\n");
+            $this->assertEquals("dropping\n", fgets($pipes[1]));
+            try {
+                $client->reconnect();
+                $this->assert('reconnect() succeeded after a failed handshake');
+            } catch (RedisClusterException $ex) {
+                /* The handshake's RedisException is kept as the previous one. */
+                $this->assertTrue($ex->getPrevious() instanceof RedisException);
+            }
+
+            unset($client);
+            fwrite($pipes[0], "stop\n");
+            $this->assertIsArray(json_decode(fgets($pipes[1]), true));
+        } finally {
+            unset($client);
+            fclose($pipes[0]);
+            proc_terminate($process);
+            fclose($pipes[1]);
+            $stderr = stream_get_contents($pipes[2]);
+            fclose($pipes[2]);
+            proc_close($process);
+            $this->assertEquals('', $stderr);
+        }
+    }
+
     public function testReadonlyFailureDoesNotLeakException() {
         if ($this->getRedisClusterClass() !== RedisCluster::class)
             $this->markTestSkipped('Exercises PhpRedis control-reply failure handling');

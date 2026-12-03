@@ -251,6 +251,13 @@ cluster_slot_slaves(const redisCluster *c, unsigned short slot)
 }
 
 static zend_always_inline zend_bool
+cluster_node_is_master(const redisCluster *c, const redisClusterNode *node) {
+    /* ASK-only targets have no advertised ranges or mapped slot. A MOVED
+     * target can own a mapped slot before it has an advertised range. */
+    return node->slots.count > 0 || c->master[node->slot] == node;
+}
+
+static zend_always_inline zend_bool
 cluster_is_atomic(const redisCluster *c)
 {
     return c->flags->mode != MULTI;
