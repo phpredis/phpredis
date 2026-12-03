@@ -90,12 +90,10 @@ Sessions have a lifetime expressed in seconds and stored in the INI variable "se
 The session handler requires a version of Redis supporting `EX` and `NX` options of `SET` command (at least 2.6.12).
 phpredis can also connect to a unix domain socket: `session.save_path = "unix:///var/run/redis/redis.sock?persistent=1&weight=1&database=0"`.
 
-Since 6.4.0, when PHP's lazy-write timestamp callback finds a missing session key,
-the handler saves writable session data with `SETEX`. This can recreate a key
-deleted or expired during the request even if the session data is unchanged.
-This applies to both `redis` and `rediscluster` handlers. Whether empty sessions
-use this callback depends on the PHP version and session serializer; see the
-[compatibility notes](./CHANGELOG.md#other-intentional-behavior-changes).
+Since 6.4.0, the `redis` and `rediscluster` session handlers save a new
+writable session if its key is still missing when PHP performs a lazy-write
+timestamp update. If the handler read an existing session and its key expired
+or was deleted before the update, the key stays absent.
 
 #### Examples
 

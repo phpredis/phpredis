@@ -37,15 +37,12 @@ affected by this bug.
   `string` type: non-string values under `strict_types=1`, and values that PHP
   cannot coerce to a string in weak mode, throw `TypeError` instead of using
   the previous general string conversion. Pass an explicit subcommand string.
-- **Session persistence during lazy writes:** For both the `redis` and
-  `rediscluster` session handlers, if PHP invokes the lazy-write timestamp
-  callback and `EXPIRE` reports a missing key, writable session data is now
-  saved with `SETEX`. A key deleted or expired during a request can therefore
-  be recreated even when the session data is unchanged. This supports PHP 8.6
-  strict session mode. Whether an empty session uses this callback depends on
-  the PHP version and session serializer; empty-session persistence is not
-  universally new behavior. A read-only session following a lock failure with
-  `redis.session.lock_failure_readonly=1` does not recreate the missing key.
+- **Session persistence during lazy writes:** The `redis` and `rediscluster`
+  handlers now persist a writable session with `SETEX` when both the opening
+  read and the closing timestamp refresh find its key missing. This preserves
+  new empty sessions with PHP 8.6's default serializer and strict session mode.
+  If the opening read found the key, a timestamp refresh leaves subsequent
+  deletion or expiry intact.
 - **Literal replies in transactions and pipelines:** `Redis::rawCommand()` now
   honors `OPT_REPLY_LITERAL` in `MULTI` and `PIPELINE`, as it already did for
   immediate calls. With the option enabled, `exec()` results contain simple
