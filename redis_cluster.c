@@ -541,12 +541,18 @@ static int get_key_val_ht(const redisCluster *c, HashTable *ht, HashPosition *pt
 
     // Now grab our value
     if ((z_val = zend_hash_get_current_data_ex(ht, ptr)) == NULL) {
+        if (kv->key_free) efree(kv->key);
         CLUSTER_THROW_EXCEPTION("Internal Zend HashTable error", 0);
         return -1;
     }
 
     // Serialize our value if required
     kv->val_free = redis_pack(c->flags,z_val,&(kv->val),&(kv->val_len));
+    if (UNEXPECTED(EG(exception))) {
+        if (kv->key_free) efree(kv->key);
+        if (kv->val_free) efree(kv->val);
+        return -1;
+    }
 
     // Success
     return 0;
@@ -762,7 +768,10 @@ static int cluster_mset_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
 
     // Process the first key/value pair outside of our loop
     zend_hash_internal_pointer_reset_ex(ht_arr, &ptr);
-    if (get_key_val_ht(c, ht_arr, &ptr, &kv) ==-1) return -1;
+    if (get_key_val_ht(c, ht_arr, &ptr, &kv) ==-1) {
+        cluster_multi_free(&mc);
+        return -1;
+    }
     zend_hash_move_forward_ex(ht_arr, &ptr);
 
     // Add this to our multi cmd, set slot, free key if we prefixed
@@ -776,6 +785,7 @@ static int cluster_mset_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
     while (zend_hash_has_more_elements_ex(ht_arr, &ptr) ==SUCCESS) {
         // Pull the next key/value pair
         if (get_key_val_ht(c, ht_arr, &ptr, &kv) ==-1) {
+            cluster_multi_free(&mc);
             return -1;
         }
 

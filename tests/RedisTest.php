@@ -11774,14 +11774,23 @@ class Redis_Test extends TestSuite {
         if ($this->haveMulti()) $modes[] = Redis::MULTI;
         if ($this->havePipeline()) $modes[] = Redis::PIPELINE;
 
-        foreach (['set', 'getset'] as $method) {
+        foreach (['set', 'getset', 'mset', 'msetnx'] as $method) {
             foreach ($modes as $mode) {
-                $this->assertTrue($this->redis->set('payload', 'original'));
+                /* MSETNX only writes a missing key, so start without one. */
+                if ($method == 'msetnx') {
+                    $this->redis->del('payload');
+                } else {
+                    $this->assertTrue($this->redis->set('payload', 'original'));
+                }
                 if ($mode != Redis::ATOMIC) $this->redis->multi($mode);
 
                 /* PHP versions differ in how anonymous classes are named in exceptions. */
                 $this->assertThrowsMatch(null, function () use ($obj, $method) {
-                    $this->redis->$method('payload', $obj);
+                    if ($method == 'mset' || $method == 'msetnx') {
+                        $this->redis->$method(['payload' => $obj]);
+                    } else {
+                        $this->redis->$method('payload', $obj);
+                    }
                 });
 
                 $result = $this->redis->set('after_failure', 'ok');
@@ -11791,7 +11800,11 @@ class Redis_Test extends TestSuite {
                     $this->assertEquals([true], $this->redis->exec());
                 }
 
-                $this->assertEquals('original', $this->redis->get('payload'));
+                if ($method == 'msetnx') {
+                    $this->assertKeyMissing('payload');
+                } else {
+                    $this->assertEquals('original', $this->redis->get('payload'));
+                }
                 $this->assertEquals('ok', $this->redis->get('after_failure'));
             }
         }
