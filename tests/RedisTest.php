@@ -8677,18 +8677,21 @@ class Redis_Test extends TestSuite {
 
         $this->addCities('gk');
 
+        /* 52-bit geohashes are decimal strings when PHP integers are 32-bit. */
+        $is_hash = PHP_INT_SIZE == 8 ? 'is_int' : 'ctype_digit';
+
         $this->assertEquals(['Chico'], $this->redis->geosearch('gk', 'Chico', 1, 'm'));
-        $this->assertValidate($this->redis->geosearch('gk', 'Chico', 1, 'm', ['withhash']), function ($v) {
+        $this->assertValidate($this->redis->geosearch('gk', 'Chico', 1, 'm', ['withhash']), function ($v) use ($is_hash) {
             $this->assertArrayKey($v, 'Chico', 'is_array');
             $this->assertEquals(count($v['Chico']), 1);
-            $this->assertArrayKey($v['Chico'], 0, 'is_int');
+            $this->assertArrayKey($v['Chico'], 0, $is_hash);
             return true;
         });
-        $this->assertValidate($this->redis->geosearch('gk', 'Chico', 1, 'm', ['withcoord', 'withdist', 'withhash']), function ($v) {
+        $this->assertValidate($this->redis->geosearch('gk', 'Chico', 1, 'm', ['withcoord', 'withdist', 'withhash']), function ($v) use ($is_hash) {
             $this->assertArrayKey($v, 'Chico', 'is_array');
             $this->assertIsArray($v['Chico'], 3);
             $this->assertArrayKey($v['Chico'], 0, 'is_float');
-            $this->assertArrayKey($v['Chico'], 1, 'is_int');
+            $this->assertArrayKey($v['Chico'], 1, $is_hash);
             $this->assertArrayKey($v['Chico'], 2, 'is_array');
             return true;
         });
