@@ -2913,11 +2913,12 @@ typedef enum xdelExMode {
 
 RedisCmd *redis_delex_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
 {
-    redisEqType type = REDIS_IF_NONE;
+    redisEqType type = REDIS_IF_NONE, opt_type;
     zend_string *key;
     const zend_string *ztype;
     HashTable *ht = NULL;
-    zval *zv = NULL;
+    zval *zv, *zarg = NULL;
+    zend_ulong idx;
     RedisCmd *cmd;
 
     ZEND_PARSE_PARAMETERS_START(1, 2)
@@ -2927,23 +2928,28 @@ RedisCmd *redis_delex_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
     if (ht != NULL) {
-        ZEND_HASH_FOREACH_STR_KEY_VAL(ht, ztype, zv) {
-            if (ztype == NULL)
-                continue;
+        ZEND_HASH_FOREACH_KEY_VAL(ht, idx, ztype, zv) {
+            if (ztype == NULL) {
+                php_error_docref(NULL, E_WARNING, "Unknown option '" ZEND_ULONG_FMT "'", idx);
+                return NULL;
+            } else if (!zstr_to_eq_type(&opt_type, ztype)) {
+                php_error_docref(NULL, E_WARNING, "Unknown option '%s'", ZSTR_VAL(ztype));
+                return NULL;
+            } else if (type != REDIS_IF_NONE) {
+                php_error_docref(NULL, E_WARNING, "Only one comparison option may be specified");
+                return NULL;
+            }
 
-            ZVAL_DEREF(zv);
-
-            if (zstr_to_eq_type(&type, ztype))
-                break;
-
-            php_error_docref(NULL, E_WARNING, "Unknown option '%s'", ZSTR_VAL(ztype));
+            type = opt_type;
+            zarg = zv;
+            ZVAL_DEREF(zarg);
         } ZEND_HASH_FOREACH_END();
     }
 
     cmd = redis_cmd_create_literal(redis_sock, "DELEX");
 
     redis_cmd_cat_key_zstr(cmd, key);
-    redis_cmd_cat_eq_clause(cmd, type, zv);
+    redis_cmd_cat_eq_clause(cmd, type, zarg);
 
     return cmd;
 }
@@ -6163,19 +6169,21 @@ redis_copy_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
     return cmd;
 }
 
-static xdelExMode zstr_to_xdelex_mode(const zend_string *s) {
+static int zstr_to_xdelex_mode(xdelExMode *dst, const zend_string *s) {
     if (s == NULL)
-        return REDIS_XDELEX_NONE;
+        *dst = REDIS_XDELEX_NONE;
     else if (zend_string_equals_literal_ci(s, "KEEPREF"))
-        return REDIS_XDELEX_KEEPREF;
+        *dst = REDIS_XDELEX_KEEPREF;
     else if (zend_string_equals_literal_ci(s, "DELREF"))
-        return REDIS_XDELEX_DELREF;
+        *dst = REDIS_XDELEX_DELREF;
     else if (zend_string_equals_literal_ci(s, "ACKED"))
-        return REDIS_XDELEX_ACKED;
+        *dst = REDIS_XDELEX_ACKED;
+    else {
+        php_error_docref(NULL, E_WARNING, "Invalid mode '%s'", ZSTR_VAL(s));
+        return FAILURE;
+    }
 
-    php_error_docref(NULL, E_WARNING, "Invalid mode '%s'", ZSTR_VAL(s));
-
-    return REDIS_XDELEX_NONE;
+    return SUCCESS;
 }
 
 static void redis_cmd_cat_delex_mode(RedisCmd *cmd, xdelExMode mode) {
@@ -6200,7 +6208,7 @@ redis_xdelex_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
         Z_PARAM_STR(key)
         Z_PARAM_ARRAY_HT(ids)
         Z_PARAM_OPTIONAL
-        Z_PARAM_STR(mstr)
+        Z_PARAM_STR_OR_NULL(mstr)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
     if (zend_hash_num_elements(ids) == 0) {
@@ -6208,7 +6216,8 @@ redis_xdelex_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
         return NULL;
     }
 
-    mode = zstr_to_xdelex_mode(mstr);
+    if (zstr_to_xdelex_mode(&mode, mstr) == FAILURE)
+        return NULL;
 
     cmd = redis_cmd_create_literal(redis_sock, "XDELEX");
     redis_cmd_cat_key_zstr(cmd, key);
@@ -6248,7 +6257,8 @@ redis_xackdel_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
         return NULL;
     }
 
-    dtype = zstr_to_xdelex_mode(mode);
+    if (zstr_to_xdelex_mode(&dtype, mode) == FAILURE)
+        return NULL;
 
     cmd = redis_cmd_create_literal(redis_sock, "XACKDEL");
 
