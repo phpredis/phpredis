@@ -3102,6 +3102,19 @@ class Redis_Cluster_Test extends Redis_Test {
         throw new RuntimeException('Unable to find an empty slot for migration');
     }
 
+    private function setSlotOwner(int $slot, array $nodes, int $target, string $ownerId) {
+        // Give the destination a newer config epoch so stale gossip cannot undo the move.
+        $this->assertTrue($nodes[$target]->rawCommand('CLUSTER', 'BUMPEPOCH') !== false);
+        $command = ['CLUSTER', 'SETSLOT', $slot, 'NODE', $ownerId];
+        $this->assertTrue($nodes[$target]->rawCommand(...$command) !== false);
+        foreach ($nodes as $index => $node) {
+            if ($index !== $target) {
+                $this->assertTrue($node->rawCommand(...$command) !== false);
+            }
+        }
+        $this->waitForSlotOwner($slot, $ownerId);
+    }
+
     private function waitForSlotOwner($slot, $owner) {
         $nodes = [];
 
@@ -3185,12 +3198,8 @@ class Redis_Cluster_Test extends Redis_Test {
                     $pipe->get($key);
                     if ($variant === 'nested') $pipe->exec();
                     /* No keys need MIGRATE: the slot is empty before ownership changes. */
-                    foreach ($nodes as $node) {
-                        $this->assertTrue($node->rawCommand('CLUSTER', 'SETSLOT', $slot, 'NODE', $ids[$target]) !== false);
-                    }
+                    $this->setSlotOwner($slot, $nodes, $target, $ids[$target]);
                     $this->assertTrue($nodes[$target]->set($key, 'new-owner'));
-                    /* Replica seed maps converge through cluster gossip, not SETSLOT. */
-                    $this->waitForSlotOwner($slot, $ids[$target]);
                     $before = $this->clusterSlotsCalls();
                     $exception = null;
                     try {
@@ -3216,10 +3225,7 @@ class Redis_Cluster_Test extends Redis_Test {
                     $this->assertEquals($beforeRefresh + 1, $this->clusterSlotsCalls());
                 } finally {
                     $nodes[$target]->del($key);
-                    foreach ($nodes as $node) {
-                        $this->assertTrue($node->rawCommand('CLUSTER', 'SETSLOT', $slot, 'NODE', $ids[$owner]) !== false);
-                    }
-                    $this->waitForSlotOwner($slot, $ids[$owner]);
+                    $this->setSlotOwner($slot, $nodes, $owner, $ids[$owner]);
                     foreach ([$redis, $populator, $fresh] as $client) {
                         if ($client) $client->close();
                     }
@@ -3261,10 +3267,7 @@ class Redis_Cluster_Test extends Redis_Test {
                 $this->assertEquals($before, $this->clusterSlotsCalls());
                 $this->assertEquals('importing-node', $redis->get($key));
             }
-            foreach ($nodes as $node) {
-                $node->rawCommand('CLUSTER', 'SETSLOT', $slot, 'NODE', $ids[$target]);
-            }
-            $this->waitForSlotOwner($slot, $ids[$target]);
+            $this->setSlotOwner($slot, $nodes, $target, $ids[$target]);
             $exception = null;
             try {
                 $redis->pipeline()->get($key)->exec();
@@ -3274,15 +3277,17 @@ class Redis_Cluster_Test extends Redis_Test {
             $this->assertTrue($exception instanceof RedisClusterException);
             $this->assertEquals(['importing-node'], $redis->pipeline()->get($key)->exec());
         } finally {
-            $nodes[$target]->rawCommand('ASKING');
-            $nodes[$target]->del($key);
-            foreach ($nodes as $node) {
-                $this->assertTrue($node->rawCommand('CLUSTER', 'SETSLOT', $slot, 'STABLE') !== false);
-                $this->assertTrue($node->rawCommand('CLUSTER', 'SETSLOT', $slot, 'NODE', $ids[$owner]) !== false);
-                $node->close();
+            try {
+                $nodes[$target]->rawCommand('ASKING');
+                $nodes[$target]->del($key);
+                foreach ($nodes as $node) {
+                    $this->assertTrue($node->rawCommand('CLUSTER', 'SETSLOT', $slot, 'STABLE') !== false);
+                }
+                $this->setSlotOwner($slot, $nodes, $owner, $ids[$owner]);
+            } finally {
+                foreach ($nodes as $node) $node->close();
+                $redis->close();
             }
-            $this->waitForSlotOwner($slot, $ids[$owner]);
-            $redis->close();
         }
     }
 
