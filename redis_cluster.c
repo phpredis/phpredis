@@ -981,12 +981,6 @@ cluster_send_slot_cmd(redisCluster *c, short slot, RedisCmd *cmd,
 }
 
 /* }}} */
-static zend_always_inline zend_bool
-cluster_node_is_master(const redisCluster *c, const redisClusterNode *node) {
-    /* ASK-only targets have no advertised ranges or mapped slot. A MOVED
-     * target can own a mapped slot before it has an advertised range. */
-    return node->slots.count > 0 || c->master[node->slot] == node;
-}
 
 /* {{{ proto array Redis::keys(string pattern) */
 PHP_METHOD(RedisCluster, keys) {
