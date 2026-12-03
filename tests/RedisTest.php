@@ -10748,15 +10748,20 @@ class Redis_Test extends TestSuite {
             $this->markTestSkipped('Requires the standalone Redis session handler');
 
         foreach ([-2, PHP_INT_MIN] as $retries) {
-            $runner = $this->sessionRunner()->lockRetries($retries)->data('unexpected');
+            foreach ([false, true] as $strict) {
+                /* Strict mode rejects the unknown id, so creating a new session
+                 * id must fail to lock too, without double-freeing its key. */
+                $runner = $this->sessionRunner()->lockRetries($retries)
+                               ->strictMode($strict)->data('unexpected');
 
-            try {
-                /* Even an uncontended lock must not be acquired below -1. */
-                $this->assertSessionRunnerResult($runner, false);
-                $this->assertKeyMissing($runner->getSessionKey());
-                $this->assertKeyMissing($runner->getSessionLockKey());
-            } finally {
-                $this->redis->del($runner->getSessionKey(), $runner->getSessionLockKey());
+                try {
+                    /* Even an uncontended lock must not be acquired below -1. */
+                    $this->assertSessionRunnerResult($runner, false);
+                    $this->assertKeyMissing($runner->getSessionKey());
+                    $this->assertKeyMissing($runner->getSessionLockKey());
+                } finally {
+                    $this->redis->del($runner->getSessionKey(), $runner->getSessionLockKey());
+                }
             }
         }
     }
