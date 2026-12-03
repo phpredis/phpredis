@@ -232,12 +232,15 @@ class Redis_Cluster_Test extends Redis_Test {
     public function testWait()     { $this->markTestSkipped(); }
     public function testSelect()   { $this->markTestSkipped(); }
     public function testReconnectSelect() { $this->markTestSkipped(); }
+    public function testFailedSocketDoesNotAutoReconnect() { $this->markTestSkipped(); }
+    public function testVariantIntegerProtocol() { $this->markTestSkipped(); }
     public function testMultipleConnect() { $this->markTestSkipped(); }
     public function testSwapDB() { $this->markTestSkipped(); }
     public function testConnectException() { $this->markTestSkipped(); }
     public function testLastErrorAfterFailedConnect() { $this->markTestSkipped(); }
     public function testTlsConnect() { $this->markTestSkipped(); }
     public function testTlsReconnect() { $this->markTestSkipped(); }
+    public function testTlsPconnect() { $this->markTestSkipped(); }
     public function testReset() { $this->markTestSkipped(); }
     public function testInvalidAuthArgs() { $this->markTestSkipped(); }
     public function testScanErrors() { $this->markTestSkipped(); }
@@ -792,6 +795,15 @@ class Redis_Cluster_Test extends Redis_Test {
                     }
                     $this->assertTrue($exception instanceof RedisClusterException);
 
+                    /* A failed socket must stay closed until the client recovers. */
+                    $pipe = $entry === 'pipeline' ? $redis->pipeline() : $redis->multi(Redis::PIPELINE);
+                    $pipe->set($key, 'discarded');
+                    $this->assertThrowsMatch(null, function () use ($pipe) {
+                        $pipe->exec();
+                    }, '/^Unable to send pipeline to node$/');
+                    $this->assertEquals(Redis::ATOMIC, $redis->getMode());
+
+                    $this->assertTrue($redis->reconnect());
                     $pipe = $entry === 'pipeline' ? $redis->pipeline() : $redis->multi(Redis::PIPELINE);
                     $pipe->set($key, 'actual')->get($key);
                     $this->assertEquals([true, 'actual'], $pipe->exec());
@@ -4996,6 +5008,122 @@ class Redis_Cluster_Test extends Redis_Test {
         }
     }
 
+    public function testAskTargetsDoNotBecomeMasters() {
+        if ($this->getRedisClusterClass() !== RedisCluster::class)
+            $this->markTestSkipped('Exercises PhpRedis ASK node bookkeeping');
+        if (!function_exists('proc_open'))
+            $this->markTestSkipped('Requires proc_open for the simulated cluster');
+
+        foreach ([false, true] as $known) {
+            foreach ([false, true] as $persistent) {
+                foreach ([false, true] as $promote) {
+                    $cmd = SessionHelpers\PhpSpawner::cmd('clusterAskRedirect.php') .
+                           ($known ? 'known' : 'unknown');
+                    $process = proc_open($cmd,
+                        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+                    $this->assertTrue(is_resource($process));
+                    stream_set_timeout($pipes[1], 15);
+                    $client = null;
+                    try {
+                        $nodes = json_decode(fgets($pipes[1]), true);
+                        $this->assertIsArray($nodes, 2);
+                        $client = new RedisCluster(null, [implode(':', $nodes[0])], 1, 1, $persistent);
+                        $masters = $known ? $nodes : [$nodes[0]];
+                        $this->assertEquals($masters, $client->_masters());
+                        for ($i = 0; $i < 2; $i++)
+                            $this->assertEquals('target-value', $client->get('{foo}:ask'));
+
+                        $keys = $client->keys('*');
+                        $after_ask = $client->_masters();
+                        $this->assertEqualsCanonicalizing($known ? ['primary-key', 'target-key'] : ['primary-key'], $keys);
+                        $this->assertEquals($masters, $after_ask);
+                        foreach ($after_ask as $node)
+                            $this->assertIsArray($client->info($node));
+
+                        if ($promote) {
+                            // A MOVED redirect promotes the same cached target to a real master.
+                            $this->assertEquals('target-value', $client->get('{foo}:moved'));
+                            $this->assertEquals($nodes, $client->_masters());
+                            $this->assertEqualsCanonicalizing(['primary-key', 'target-key'], $client->keys('*'));
+                            foreach ($client->_masters() as $node)
+                                $this->assertIsArray($client->info($node));
+                            $this->assertEquals('target-value', $client->get('{foo}:ask'));
+                        }
+                        unset($client);
+                        fwrite($pipes[0], "stop\n");
+                        $stats = json_decode(fgets($pipes[1]), true);
+                        $this->assertEquals(2, $stats['asking']);
+                        $this->assertEquals(1, $stats['connections'][1]);
+                        $rounds = $promote ? 2 : 1;
+                        $this->assertEquals([$rounds, $known ? $rounds : (int)$promote], $stats['keys']);
+                    } finally {
+                        unset($client);
+                        fclose($pipes[0]);
+                        proc_terminate($process);
+                        fclose($pipes[1]);
+                        $stderr = stream_get_contents($pipes[2]);
+                        fclose($pipes[2]);
+                        proc_close($process);
+                        $this->assertEquals('', $stderr);
+                    }
+                }
+            }
+        }
+    }
+
+    public function testReadonlyFailureDoesNotLeakException() {
+        if ($this->getRedisClusterClass() !== RedisCluster::class)
+            $this->markTestSkipped('Exercises PhpRedis control-reply failure handling');
+        if (!function_exists('proc_open'))
+            $this->markTestSkipped('Requires proc_open for the simulated cluster');
+
+        $strategies = [RedisCluster::FAILOVER_ERROR, RedisCluster::FAILOVER_DISTRIBUTE,
+                       RedisCluster::FAILOVER_DISTRIBUTE_SLAVES];
+        foreach ($strategies as $strategy) {
+            foreach (['eof', 'timeout', 'malformed'] as $failure) {
+                foreach ([false, true] as $allFail) {
+                    $cmd = SessionHelpers\PhpSpawner::cmd('clusterReadonlyFailover.php') .
+                           escapeshellarg($failure) . ' ' . ($allFail ? 'all' : 'first');
+                    $process = proc_open($cmd,
+                        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+                    $this->assertTrue(is_resource($process));
+                    fclose($pipes[0]);
+                    stream_set_timeout($pipes[1], 10);
+                    $client = null;
+                    try {
+                        $seed = fgets($pipes[1]);
+                        $this->assertTrue(is_string($seed));
+                        $client = new RedisCluster(null, [trim($seed)], 1, .1);
+                        $client->setOption(RedisCluster::OPT_SLAVE_FAILOVER, $strategy);
+                        if ($allFail) {
+                            $exception = null;
+                            try {
+                                $client->get('readonly-failover');
+                            } catch (RedisClusterException $exception) {
+                                $this->assertNull($exception->getPrevious());
+                            }
+                            $this->assertTrue($exception instanceof RedisClusterException);
+                        } else {
+                            $this->assertEquals('replica-value', $client->get('readonly-failover'));
+                        }
+                        $output = stream_get_contents($pipes[1]);
+                        $this->assertEquals(['readonly' => 2, 'get' => $allFail ? 0 : 1],
+                            json_decode($output, true),
+                            "strategy=$strategy, failure=$failure, allFail=" . (int)$allFail . "; $output");
+                    } finally {
+                        unset($client);
+                        proc_terminate($process);
+                        fclose($pipes[1]);
+                        $stderr = stream_get_contents($pipes[2]);
+                        fclose($pipes[2]);
+                        proc_close($process);
+                        $this->assertEquals('', $stderr);
+                    }
+                }
+            }
+        }
+    }
+
     /* Test automatic load distributor */
     public function testFailOver() {
         $value_ref = [];
@@ -5239,6 +5367,11 @@ class Redis_Cluster_Test extends Redis_Test {
         }
 
         $this->redis->setOption(Redis::OPT_NULL_MULTIBULK_AS_NULL, false);
+    }
+
+    public function testWaitInvalidNode() {
+        $this->assertFalse(@$this->redis->wait([], 0, 0));
+        $this->assertFalse(@$this->redis->waitaof([], 0, 0, 0));
     }
 
     protected function execWaitAOF() {

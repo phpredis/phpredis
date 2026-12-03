@@ -7598,6 +7598,10 @@ class Redis_Test extends TestSuite {
             $this->assertFalse($client->isConnected());
 
             $this->assertTrue($this->redis->acl('SETUSER', $user, 'resetpass', '>before'));
+            $this->assertThrowsMatch($client, function ($client) {
+                $client->ping();
+            });
+            $this->assertFalse($client->isConnected());
             $this->assertTrue($client->reconnect());
             $this->assertTrue($client->ping());
         } finally {
@@ -7630,6 +7634,157 @@ class Redis_Test extends TestSuite {
         $this->assertKeyEquals($value, $key);
 
         $this->redis->del($key);
+    }
+
+    public function testFailedSocketDoesNotAutoReconnect() {
+        $class = $this->getRedisClass();
+        $killByName = function ($other, string $name) {
+            $clients = array_column($other->client('list'), 'addr', 'name');
+            $this->assertArrayKey($clients, $name);
+            // Dragonfly returns an integer for the legacy CLIENT KILL form.
+            $this->assertTrue(in_array($other->rawCommand('CLIENT', 'KILL', $clients[$name]), [true, 1], true));
+        };
+
+        $other = $this->newInstance();
+        $key = uniqid('failed-sock:', true);
+        try {
+            /* OPT_MAX_RETRIES = 0 must stay failed instead of reconnecting on the next command. */
+            foreach ([false, true] as $persistent) {
+                $client = new $class();
+                if ($persistent) {
+                    $this->assertTrue($client->pconnect($this->getHost(), $this->getPort(), 0, $key . ':atomic'));
+                } else {
+                    $this->assertTrue($client->connect($this->getHost(), $this->getPort()));
+                }
+                if ($this->getAuth())
+                    $this->assertTrue($client->auth($this->getAuth()));
+                $this->assertTrue($client->setOption(Redis::OPT_MAX_RETRIES, 0));
+                $this->assertTrue($client->client('setname', $key . ':atomic'));
+
+                $killByName($other, $key . ':atomic');
+
+                $this->assertThrowsMatch($client, function ($client) {
+                    $client->ping();
+                });
+                $this->assertFalse($client->isConnected());
+
+                $this->assertThrowsMatch($client, function ($client) {
+                    $client->ping();
+                });
+                $this->assertFalse($client->isConnected());
+                if (is_a($class, Redis::class, true)) {
+                    $this->assertFalse($client->close());
+                    $this->assertFalse($client->getHost());
+                }
+
+                $this->assertTrue($client->reconnect());
+                $this->assertTrue($client->ping());
+                $client->close();
+            }
+
+            /* A drop in WATCH or MULTI mode must not silently reconnect in ATOMIC mode. */
+            foreach (['watch', 'multi'] as $mode) {
+                $this->assertTrue($this->redis->set($key, 'before'));
+                $client = $this->newInstance();
+                $this->assertTrue($client->client('setname', $key . ':' . $mode));
+                if ($mode === 'watch') {
+                    $this->assertTrue($client->watch($key));
+                } else {
+                    $this->assertEquals($client, $client->multi());
+                }
+
+                $killByName($other, $key . ':' . $mode);
+
+                $this->assertThrowsMatch($client, function ($client) use ($key) {
+                    $client->set($key, 'dropped');
+                });
+                $this->assertFalse($client->isConnected());
+                $this->assertEquals(Redis::ATOMIC, $client->getMode());
+
+                $this->assertThrowsMatch($client, function ($client) use ($key) {
+                    $client->set($key, 'after');
+                });
+                $this->assertKeyEquals('before', $key);
+                $this->assertFalse($client->isConnected());
+                if (is_a($class, Redis::class, true)) {
+                    $this->assertFalse($client->close());
+                }
+
+                $this->assertTrue($client->reconnect());
+                $this->assertTrue($client->ping());
+                $client->close();
+            }
+
+            /* A failed pipeline exec with OPT_MAX_RETRIES = 0 must discard buffered
+               commands and callbacks without reconnecting on the next command. */
+            if ($this->havePipeline()) {
+                $this->redis->del($key);
+                $this->redis->hset($key, 'field', 'value');
+                foreach ([false, true] as $persistent) {
+                    $client = new $class();
+                    if ($persistent) {
+                        $this->assertTrue($client->pconnect($this->getHost(), $this->getPort(), 0, $key . ':pipe'));
+                    } else {
+                        $this->assertTrue($client->connect($this->getHost(), $this->getPort()));
+                    }
+                    if ($this->getAuth())
+                        $this->assertTrue($client->auth($this->getAuth()));
+                    $this->assertTrue($client->setOption(Redis::OPT_MAX_RETRIES, 0));
+                    $this->assertTrue($client->client('setname', $key . ':pipe'));
+
+                    $client->pipeline()->hmget($key, ['field'])->set($key . ':written', '1');
+                    $killByName($other, $key . ':pipe');
+
+                    $this->assertThrowsMatch($client, function ($client) {
+                        $client->exec();
+                    });
+                    $this->assertFalse($client->isConnected());
+                    $this->assertEquals(Redis::ATOMIC, $client->getMode());
+
+                    $this->assertThrowsMatch($client, function ($client) {
+                        $client->ping();
+                    });
+                    $this->assertKeyMissing($key . ':written');
+
+                    $this->assertTrue($client->reconnect());
+                    $this->assertEquals(['field' => 'value'], $client->hmget($key, ['field']));
+                    $client->close();
+                    gc_collect_cycles();
+                }
+            }
+        } finally {
+            $other->close();
+            $this->redis->del($key, $key . ':written');
+        }
+
+        /* Verify close() and introspection getters perform zero network I/O on a failed socket. */
+        if (is_a($class, Redis::class, true)) {
+            $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+            $this->assertTrue(is_resource($server));
+            list($host, $port) = explode(':', stream_socket_get_name($server, false));
+            $peer = null;
+            try {
+                $client = new $class();
+                $this->assertTrue($client->connect($host, (int)$port, 1));
+                $this->assertTrue($client->setOption(Redis::OPT_MAX_RETRIES, 0));
+                $peer = stream_socket_accept($server, 1);
+                $this->assertTrue(is_resource($peer));
+                fclose($peer);
+                $peer = null;
+
+                $this->assertThrowsMatch($client, function ($client) {
+                    $client->ping();
+                });
+                $this->assertFalse($client->isConnected());
+                $this->assertFalse($client->close());
+                $this->assertFalse($client->getHost());
+                $this->assertFalse(@stream_socket_accept($server, 0));
+            } finally {
+                if (is_resource($peer))
+                    fclose($peer);
+                fclose($server);
+            }
+        }
     }
 
     public function testTime() {
@@ -8586,6 +8741,106 @@ class Redis_Test extends TestSuite {
         $this->assertEquals(['A', 'B', 'C', 'D'], $this->redis->lrange('mylist', 0, -1));
     }
 
+    public function testVariantIntegerReplies() {
+        $key = '{' . uniqid('variant-integer:') . '}';
+        $values = [
+            ['3000000000', '00000000b2d05e00'],
+            ['-3000000000', 'ffffffff4d2fa200'],
+            ['9223372036854775807', '7fffffffffffffff'],
+            ['-9223372036854775808', '8000000000000000'],
+        ];
+        $modes = [Redis::ATOMIC];
+        if ($this->haveMulti()) $modes[] = Redis::MULTI;
+        if ($this->havePipeline()) $modes[] = Redis::PIPELINE;
+
+        try {
+            foreach ($values as [$decimal, $hex]) {
+                $expected = PHP_INT_SIZE == 8 ? (int)$decimal : $decimal;
+                $this->redis->set($key, $decimal);
+                $this->redis->set($key . ':bits', hex2bin($hex));
+                foreach ($modes as $mode) {
+                    if ($mode != Redis::ATOMIC) $this->redis->multi($mode);
+                    $integer = $this->rawCommandArray($key, ['INCRBY', $key, '0']);
+                    $array = $this->rawCommandArray($key, ['BITFIELD', $key . ':bits', 'GET', 'i64', '0']);
+                    if ($mode == Redis::ATOMIC) {
+                        $this->assertEquals($expected, $integer);
+                        $this->assertEquals([$expected], $array);
+                    } else {
+                        $this->assertEquals([$expected, [$expected]], $this->redis->exec());
+                    }
+                    $this->assertEquals($decimal, $this->redis->get($key));
+                }
+            }
+            $expected = PHP_INT_SIZE == 8 ? 3000000000 : '3000000000';
+            $this->assertEquals([1, [$expected], 2],
+                $this->redis->eval('return {1, {3000000000}, 2}', [$key], 1));
+        } finally {
+            $this->redis->del($key, $key . ':bits');
+        }
+    }
+
+    public function testVariantIntegerProtocol() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis RESP2 reply parsing');
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        list($host, $port) = explode(':', stream_socket_get_name($server, false));
+        $large = PHP_INT_SIZE == 8 ? 3000000000 : '3000000000';
+        $cases = [
+            [":0\r\n", 0], [":+1\r\n", 1], [":-1\r\n", -1],
+            [":3000000000\r\n", $large],
+            ["*3\r\n:1\r\n*1\r\n:3000000000\r\n:2\r\n", [1, [$large], 2]],
+            ["$20\r\n18446744073709551615\r\n", '18446744073709551615'],
+            ["$-1\r\n", false], ["*0\r\n", []],
+        ];
+        $validCount = count($cases);
+        $invalid = [
+            ':', ':+', ':-', ':1junk', ': 1', ":1\0junk",
+            ':9223372036854775808', ':-9223372036854775809', ':18446744073709551615',
+            '$2147483646', '*2147483648', '$-2', '*-2',
+            "*1\r\n:9223372036854775808",
+        ];
+        foreach ($invalid as $reply) $cases[] = [$reply . "\r\n", null];
+
+        try {
+            foreach ([Redis::ATOMIC, Redis::PIPELINE, Redis::MULTI] as $mode) {
+                foreach ($cases as $index => [$reply, $expected]) {
+                    $client = new Redis();
+                    $peer = null;
+                    try {
+                        $this->assertTrue($client->connect($host, (int)$port, 1, null, 0, 1));
+                        $peer = stream_socket_accept($server, 1);
+                        $this->assertTrue(is_resource($peer));
+                        $wire = $mode == Redis::MULTI ? "+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n" : '';
+                        $wire .= $reply . ":7\r\n";
+                        $this->assertEquals(strlen($wire), fwrite($peer, $wire));
+                        $read = function ($client) use ($mode) {
+                            if ($mode != Redis::ATOMIC) $client->multi($mode);
+                            $first = $client->rawCommand('PING');
+                            $second = $client->rawCommand('PING');
+                            return $mode == Redis::ATOMIC ? [$first, $second] : $client->exec();
+                        };
+                        if ($index < $validCount) {
+                            $this->assertEquals([$expected, 7], $read($client),
+                                                "mode=$mode reply=" . bin2hex($reply));
+                            $this->assertTrue($client->isConnected());
+                        } else {
+                            $this->assertThrowsMatch($client, $read, '/protocol error/');
+                            $this->assertFalse($client->isConnected());
+                            $this->assertEquals(Redis::ATOMIC, $client->getMode());
+                        }
+                    } finally {
+                        unset($client);
+                        if (is_resource($peer)) fclose($peer);
+                    }
+                }
+            }
+        } finally {
+            fclose($server);
+        }
+    }
+
     /* STREAMS */
 
     protected function addStreamEntries($key, $count) {
@@ -8699,6 +8954,52 @@ class Redis_Test extends TestSuite {
             $this->redis->xadd('{stream}', '*', ['foo' => 'bar']);
             $this->assertEquals($i+1, $this->redis->xLen('{stream}'));
         }
+    }
+
+    private function checkStreamHelp(string $method): void {
+        if ( ! $this->minVersionCheck('5.0'))
+            $this->markTestSkipped();
+
+        $expected = $this->redis->$method('HELP');
+        $this->assertIsArray($expected);
+        $this->assertGT(0, count($expected));
+        foreach ($expected as $line) $this->assertTrue(is_string($line));
+        $variants = ['HELP', 'help', 'HeLp'];
+        foreach ($variants as $op) {
+            $this->assertEquals($expected, $this->redis->$method($op));
+        }
+
+        $modes = [];
+        if ($this->haveMulti()) $modes[] = Redis::MULTI;
+        if ($this->havePipeline()) $modes[] = Redis::PIPELINE;
+        $key = uniqid('stream-help:');
+        try {
+            foreach ($modes as $mode) {
+                $this->redis->multi($mode);
+                foreach ($variants as $op) $this->redis->$method($op);
+                /* Keyed operations must retain their key's slot in the same batch. */
+                $this->redis->xGroup('CREATE', $key, 'help-group', '0', true);
+                $this->redis->xInfo('GROUPS', $key);
+                $this->redis->xGroup('DESTROY', $key, 'help-group');
+                $replies = $this->redis->exec();
+                $this->assertIsArray($replies, 6);
+                $this->assertEquals(array_fill(0, 3, $expected), array_slice($replies, 0, 3));
+                $this->assertTrue($replies[3]);
+                $this->assertIsArray($replies[4], 1);
+                $this->assertArrayKeyEquals($replies[4][0], 'name', 'help-group');
+                $this->assertEquals(1, $replies[5]);
+            }
+        } finally {
+            $this->redis->del($key);
+        }
+    }
+
+    public function testXGroupHelp() {
+        $this->checkStreamHelp('xGroup');
+    }
+
+    public function testXInfoHelp() {
+        $this->checkStreamHelp('xInfo');
     }
 
     public function testXGroup() {
@@ -8947,6 +9248,44 @@ class Redis_Test extends TestSuite {
         $this->assertGT(99, $m2 - $m1);
     }
 
+    public function testXReadArgumentCount() {
+        if ( ! $this->minVersionCheck('5.0'))
+            $this->markTestSkipped();
+
+        $key = uniqid('xread-arity:');
+        $modes = [Redis::ATOMIC, Redis::MULTI];
+        if ($this->havePipeline())
+            $modes[] = Redis::PIPELINE;
+
+        foreach ($modes as $mode) {
+            if ($mode != Redis::ATOMIC)
+                $this->redis->multi($mode);
+
+            try {
+                $threw = false;
+                try {
+                    $this->redis->xRead([$key => '0-0'], -1, -1, 'extra');
+                } catch (ArgumentCountError | ErrorException $ex) {
+                    /* PHP 7 reports argument-count errors as warnings. */
+                    $this->assertStringContains('expects at most 3 ', $ex->getMessage());
+                    $threw = true;
+                }
+                $this->assertTrue($threw);
+
+                foreach ([[], [-1], [-1, -1]] as $optional) {
+                    $reply = $this->redis->xRead([$key => '0-0'], ...$optional);
+                    $this->assertEquals($mode == Redis::ATOMIC ? [] : $this->redis, $reply);
+                }
+
+                if ($mode != Redis::ATOMIC)
+                    $this->assertEquals([[], [], []], $this->redis->exec());
+            } finally {
+                if ($this->redis->getMode() != Redis::ATOMIC)
+                    $this->redis->discard();
+            }
+        }
+    }
+
     protected function compareStreamIds($redis, $control) {
         foreach ($control as $stream => $ids) {
             $this->assertArrayKey($redis, $stream, 'is_array');
@@ -9134,6 +9473,76 @@ class Redis_Test extends TestSuite {
 
     /* XCLAIM is one of the most complicated commands, with a great deal of different options
      * The following test attempts to verify every combination of every possible option. */
+    public function testXClaim64BitOptions() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Checks PhpRedis XCLAIM command encoding');
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        [$host, $port] = explode(':', stream_socket_get_name($server, false));
+        $cases = [
+            [0, '0'], ['2147483648', '2147483648'],
+            ['4294967295', '4294967295'], ['4294967296', '4294967296'],
+            ['1700000000000', '1700000000000'], [1700000000000.0, '1700000000000'],
+            [-1, null], [-2, null], ['-2', null], ['bogus', null], [[], null],
+        ];
+        $client = $peer = null;
+        try {
+            foreach (['TIME', 'idle'] as $option) {
+                foreach ($cases as [$value, $encoded]) {
+                    foreach ([Redis::ATOMIC, Redis::PIPELINE, Redis::MULTI] as $mode) {
+                        $client = new Redis();
+                        $this->assertTrue($client->connect($host, (int)$port, 1, null, 0, 1));
+                        $peer = stream_socket_accept($server, 1);
+                        $this->assertTrue(is_resource($peer));
+                        stream_set_timeout($peer, 1);
+                        $reply = $mode === Redis::MULTI ? "+OK\r\n+QUEUED\r\n*1\r\n*0\r\n" : "*0\r\n";
+                        fwrite($peer, $reply);
+                        $warnings = [];
+                        set_error_handler(static function ($severity, $message) use (&$warnings) {
+                            $warnings[] = $message;
+                            return true;
+                        }, E_WARNING);
+                        try {
+                            if ($mode !== Redis::ATOMIC)
+                                $client->multi($mode);
+                            $result = $client->xClaim('stream', 'group', 'consumer', 0, ['1-0'],
+                                                      [$option => $value, 'FORCE', 'JUSTID']);
+                            if ($mode !== Redis::ATOMIC)
+                                $result = $client->exec();
+                        } finally {
+                            restore_error_handler();
+                        }
+                        $this->assertEquals($mode === Redis::ATOMIC ? [] : [[]], $result);
+                        $client->close();
+                        $client = null;
+                        $actual = stream_get_contents($peer);
+                        fclose($peer);
+                        $peer = null;
+
+                        $args = ['XCLAIM', 'stream', 'group', 'consumer', '0', '1-0'];
+                        if ($encoded !== null)
+                            array_push($args, strtoupper($option), $encoded);
+                        array_push($args, 'FORCE', 'JUSTID');
+                        $expected = '*' . count($args) . "\r\n";
+                        foreach ($args as $arg)
+                            $expected .= '$' . strlen($arg) . "\r\n$arg\r\n";
+                        if ($mode === Redis::MULTI)
+                            $expected = "*1\r\n$5\r\nMULTI\r\n" . $expected . "*1\r\n$4\r\nEXEC\r\n";
+                        $this->assertEquals($expected, $actual);
+                        $this->assertEquals($encoded === null ? 1 : 0, count($warnings));
+                        if ($encoded === null)
+                            $this->assertStringContains("Invalid XCLAIM option '" . strtoupper($option) . "' will be ignored", $warnings[0]);
+                    }
+                }
+            }
+        } finally {
+            if ($client) $client->close();
+            if (is_resource($peer)) fclose($peer);
+            fclose($server);
+        }
+    }
+
     public function testXClaim() {
         if ( ! $this->minVersionCheck('5.0'))
             $this->markTestSkipped();
@@ -9895,6 +10304,33 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    public function testSession_compressionDiagnostics() {
+        $this->testRequiresMode('cli');
+        if ($this->sessionSaveHandler() !== 'redis')
+            $this->markTestSkipped('Checks Redis session compression notices');
+
+        $available = $this->getCompressors();
+        foreach (['bogus', 'lzf', 'lz4', 'zstd'] as $name) {
+            if (isset($available[$name]))
+                continue;
+            foreach ([$name, strtoupper($name)] as $compression) {
+                $runner = $this->sessionRunner()->compression($compression)->data('diagnostic');
+                try {
+                    $this->assertSessionRunnerResult($runner);
+                    $message = $name === 'bogus'
+                        ? "redis.session.compression: '$compression' is invalid"
+                        : "redis.session.compression: '$compression' compression is not available. " .
+                          "Rebuild phpredis with $compression support.";
+                    $this->assertStringContains($message, $runner->output());
+                    $this->assertEquals('redis_test|s:10:"diagnostic";',
+                                        $this->redis->get($runner->getSessionKey()));
+                } finally {
+                    $this->redis->del($runner->getSessionKey(), $runner->getSessionLockKey());
+                }
+            }
+        }
+    }
+
     public function testSession_savedToRedis() {
         $this->testRequiresMode('cli');
 
@@ -9918,6 +10354,72 @@ class Redis_Test extends TestSuite {
             $this->externalCmdFailure($runner->getCmd(), $runner->output(),
                                       'Failed to save session data to Redis',
                                       $runner->getExitCode());
+        }
+    }
+
+    public function testSession_readonlyLazyWrite() {
+        $this->testRequiresMode('cli');
+        $handler = $this->sessionSaveHandler();
+        if (!in_array($handler, ['redis', 'rediscluster'], true))
+            $this->markTestSkipped('Requires a PhpRedis session handler');
+        $locks = $handler === 'redis' ? ['busy', 'free', 'disabled'] : ['disabled'];
+
+        foreach ([false, true] as $earlyRefresh) {
+            if ($earlyRefresh && !$this->minVersionCheck('6.2'))
+                continue;
+            foreach ($locks as $lock) {
+                foreach ([false, true] as $expire) {
+                    foreach ([false, true] as $changed) {
+                        $runner = $this->sessionRunner();
+                        $key = $runner->getSessionKey();
+                        $lockKey = $runner->getSessionLockKey();
+                        $original = 'redis_test|s:8:"original";';
+                        $this->redis->setEx($key, 60, $original);
+                        if ($lock === 'busy')
+                            $this->redis->setEx($lockKey, 60, 'another-owner');
+
+                        try {
+                            $args = [$handler, $this->sessionSavePath(), $runner->getId(),
+                                     (int)($lock !== 'disabled'), (int)$earlyRefresh, (int)$changed,
+                                     $expire ? json_encode([$this->getHost(), $this->getPort(),
+                                                            $this->getAuth(), $key]) : ''];
+                            $cmd = SessionHelpers\PhpSpawner::cmd('sessionLazyWrite.php') .
+                                   implode(' ', array_map('escapeshellarg', $args));
+                            $output = [];
+                            exec($cmd . ' 2>&1', $output, $exitCode);
+                            $output = implode("\n", $output);
+                            $this->assertEquals(0, $exitCode, $output);
+                            $result = json_decode($output, true);
+                            $this->assertIsArray($result);
+                            $this->assertTrue($result['started']);
+                            $this->assertTrue($result['closed']);
+                            if ($lock === 'busy') {
+                                $this->assertEquals(1, count($result['readWarnings']));
+                                $this->assertStringContains('session will be read only', $result['readWarnings'][0]);
+                                $this->assertEquals('another-owner', $this->redis->get($lockKey));
+                            } else {
+                                $this->assertEquals([], $result['readWarnings']);
+                                $this->assertKeyMissing($lockKey);
+                            }
+                            if ($lock === 'busy' && $changed) {
+                                $this->assertStringContains('session lock not held', implode("\n", $result['warnings']));
+                            } else {
+                                $this->assertEquals([], $result['warnings'],
+                                    "lock=$lock, expire=" . (int)$expire . ", changed=" . (int)$changed .
+                                    ", earlyRefresh=" . (int)$earlyRefresh);
+                            }
+                            $expected = $expire ? false : $original;
+                            if ($lock !== 'busy' && $changed)
+                                $expected = 'redis_test|s:7:"changed";';
+                            $this->assertEquals($expected, $this->redis->get($key));
+                        } finally {
+                            $this->redis->del($key);
+                            if ($lock !== 'disabled')
+                                $this->redis->del($lockKey);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -9953,6 +10455,150 @@ class Redis_Test extends TestSuite {
 
         $this->assertSessionRunnerResult($runner);
         $this->assertKeyMissing($runner->getSessionLockKey());
+    }
+
+    public function testSession_lockReleaseCommands() {
+        $this->testRequiresMode('cli');
+        if ($this->sessionSaveHandler() !== 'redis')
+            $this->markTestSkipped('Requires the Redis session handler');
+        if (!function_exists('proc_open'))
+            $this->markTestSkipped('Requires proc_open for the session reply fixture');
+
+        foreach (['dElEx', 'dElIfEq', 'DELEX-extra', 'DELIFEQ-extra'] as $command) {
+            $invalid_name = strpos($command, '-') !== false;
+            $scenarios = $invalid_name ? ['deleted'] :
+                         ['deleted', 'not-owner', 'busy', 'unknown', 'error', 'empty',
+                          'invalid', 'overlong', 'disconnect'];
+            foreach ($scenarios as $scenario) {
+                $cmd = SessionHelpers\PhpSpawner::cmd('sessionLockRelease.php') .
+                       escapeshellarg($command) . ' ' . escapeshellarg($scenario);
+                $output = [];
+                exec($cmd . ' 2>&1', $output, $exit_code);
+                $output = implode("\n", $output);
+                if ($exit_code !== 0)
+                    $this->externalCmdFailure($cmd, $output, 'Session release fixture failed', $exit_code);
+                $result = json_decode($output, true);
+                $this->assertIsArray($result);
+                $client = $result['client'];
+                $this->assertTrue($client['started']);
+                $commands = ['SET', 'GET', strtoupper($command)];
+                if ($invalid_name)
+                    $commands = ['SET', 'GET', 'EVALSHA', 'EVAL'];
+                if ($scenario === 'busy') {
+                    $commands = ['SET', 'SET', 'GET', 'DEL'];
+                    $this->assertEquals(1, count($client['warnings']));
+                    $this->assertStringContains('session will be read only', $client['warnings'][0]);
+                } elseif ($scenario === 'unknown') {
+                    $commands = array_merge($commands, ['EVALSHA', 'EVAL']);
+                    $this->assertEquals([], $client['warnings']);
+                } elseif (in_array($scenario, ['deleted', 'not-owner'], true)) {
+                    $commands[] = 'DEL';
+                    $this->assertEquals([], $client['warnings']);
+                } elseif ($scenario === 'disconnect') {
+                    $this->assertEquals([], $client['warnings']);
+                } else {
+                    $this->assertEquals(1, count($client['warnings']));
+                    $this->assertStringContains('Failed to release session lock', $client['warnings'][0]);
+                    if ($scenario === 'error')
+                        $this->assertStringContains('release denied', $client['warnings'][0]);
+                }
+                $this->assertEquals($commands, $result['commands']);
+                if ($scenario === 'disconnect') {
+                    $this->assertIsString($client['exception']);
+                } else {
+                    $this->assertNull($client['exception']);
+                    $this->assertTrue($client['closed']);
+                }
+            }
+        }
+    }
+
+    public function testSession_unsignedWeightedSelection() {
+        $this->testRequiresMode('cli');
+        if ($this->sessionSaveHandler() !== 'redis')
+            $this->markTestSkipped('Requires the Redis session pool');
+
+        // Set the sign bit on either byte order, with a nonzero remainder mod 2.
+        foreach (['aaaa', "\xc3\xa9\xc3\xa9"] as $seed) {
+            foreach (['a', 'ab', 'abc', 'aaaa', "\xc3\xa9\xc3\xa9"] as $id) {
+                $prefix = $seed . ':' . uniqid('weighted:', true) . ':';
+                $runner = $this->sessionRunner()
+                    ->prefix($prefix)
+                    ->savePath($this->sessionSavePath() . '&weight=2&prefix=' . rawurlencode($prefix))
+                    ->id($id)
+                    ->lockRetries(1)
+                    ->data('weighted-session');
+
+                try {
+                    $this->assertSessionRunnerResult($runner);
+                    $this->assertStringContains('weighted-session', $this->redis->get($runner->getSessionKey()));
+                    $this->assertKeyMissing($runner->getSessionLockKey());
+                } finally {
+                    $this->redis->del($runner->getSessionKey(), $runner->getSessionLockKey());
+                }
+            }
+        }
+    }
+
+    public function testSession_poolLockReleasedOnOwner() {
+        $this->testRequiresMode('cli');
+        if ($this->sessionSaveHandler() !== 'redis')
+            $this->markTestSkipped('Requires the Redis session pool');
+
+        // Separate databases make the pool members distinct without a second server.
+        $members = [$this->newInstance(), $this->newInstance()];
+        $prefix = uniqid('bbbb:pool-lock:', true) . ':';
+        $paths = [];
+        foreach ($members as $db => $member) {
+            $this->assertTrue($member->select($db));
+            $paths[] = $this->sessionSavePath() . '&database=' . $db .
+                       '&weight=1&prefix=' . rawurlencode($prefix);
+        }
+
+        $keys = [];
+        try {
+            foreach ([false, true] as $destroy) {
+                // Members are prepended: 'aaaa' selects DB 0, 'bbbb' selects DB 1.
+                $id = uniqid('aaaa', true);
+                $key = $prefix . $id;
+                $keys[] = $key;
+                $keys[] = $key . '_LOCK';
+                $runner = $this->sessionRunner()
+                    ->prefix($prefix)
+                    ->savePath(implode(',', $paths))
+                    ->id($id)
+                    ->lockRetries(1)
+                    ->data('pool-session');
+
+                // An unrelated lock on the other member must remain untouched.
+                $members[1]->setex($key . '_LOCK', 60, 'other-owner');
+                $this->assertSessionRunnerResult($runner);
+                $this->assertStringContains('pool-session', $members[0]->get($key));
+                $this->assertFalse($members[1]->get($key));
+                $this->assertEquals(0, $members[0]->exists($key . '_LOCK'));
+                $this->assertEquals('other-owner', $members[1]->get($key . '_LOCK'));
+
+                // Reopen immediately and exercise lock acquisition in create_sid too.
+                $new_id = $runner->regenerateId(true, $destroy);
+                $this->assertIsString($new_id);
+                $this->assertNotEquals($id, $new_id);
+                $new_key = $prefix . $new_id;
+                $keys[] = $new_key;
+                $keys[] = $new_key . '_LOCK';
+                $this->assertEquals(1, $members[0]->exists($new_key) + $members[1]->exists($new_key));
+                foreach ($members as $member) {
+                    $this->assertEquals(0, $member->exists($new_key . '_LOCK'));
+                }
+                $this->assertEquals(0, $members[0]->exists($key . '_LOCK'));
+                $this->assertEquals('other-owner', $members[1]->get($key . '_LOCK'));
+            }
+        } finally {
+            foreach ($members as $member) {
+                if ($keys)
+                    $member->del($keys);
+                $member->close();
+            }
+        }
     }
 
     public function testSession_lockReleasedOnClose() {
@@ -10065,6 +10711,26 @@ class Redis_Test extends TestSuite {
 
         $this->assertSessionRunnerResult($runner, false);
         $this->assertNotEquals('firstProcess', $runner->getData());
+    }
+
+    public function testSession_negativeLockRetries() {
+        $this->testRequiresMode('cli');
+
+        if ($this->sessionSaveHandler() == 'rediscluster')
+            $this->markTestSkipped('Requires the standalone Redis session handler');
+
+        foreach ([-2, PHP_INT_MIN] as $retries) {
+            $runner = $this->sessionRunner()->lockRetries($retries)->data('unexpected');
+
+            try {
+                /* Even an uncontended lock must not be acquired below -1. */
+                $this->assertSessionRunnerResult($runner, false);
+                $this->assertKeyMissing($runner->getSessionKey());
+                $this->assertKeyMissing($runner->getSessionLockKey());
+            } finally {
+                $this->redis->del($runner->getSessionKey(), $runner->getSessionLockKey());
+            }
+        }
     }
 
     public function testSession_correctLockRetryCount() {
@@ -10291,6 +10957,61 @@ class Redis_Test extends TestSuite {
             $this->assertTrue($redis->connect('tls://' . $host, $tls_port, 0, null, 0, 0, [
                 'stream' => ['verify_peer_name' => $verify, 'verify_peer' => false]
             ]));
+        }
+    }
+
+    public function testTlsPconnect() {
+        $class = $this->getRedisClass();
+        $tls_port = $this->getTlsPort();
+
+        if (($fp = @fsockopen($this->getHost(), $tls_port)) == NULL)
+            $this->markTestSkipped();
+
+        fclose($fp);
+
+        $context = ['stream' => [
+            'verify_peer_name' => false,
+            'verify_peer' => false,
+        ]];
+        // shortcut: avoid PHP bug #79501 until the test matrix requires PHP 8.2.19/8.3.6.
+        if (PHP_VERSION_ID < 80219 || (PHP_VERSION_ID >= 80300 && PHP_VERSION_ID < 80306)) {
+            $context['stream']['crypto_method'] = STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT;
+        }
+        if ($this->getAuth()) {
+            $context['auth'] = $this->getAuth();
+        }
+
+        $persistent_id = uniqid('tls-pconnect:', true);
+        $prev_pooling = ini_get('redis.pconnect.pooling_enabled');
+        ini_set('redis.pconnect.pooling_enabled', '0');
+
+        $first = new $class();
+        try {
+            $before = count(get_resources('stream-context'));
+            $this->assertTrue($first->pconnect('tls://' . $this->getHost(), $tls_port, 0,
+                                               $persistent_id, 0, 0, $context));
+            $this->assertTrue($first->ping());
+
+            $connected = count(get_resources('stream-context'));
+
+            for ($i = 0; $i < 20; $i++) {
+                $client = new $class();
+                $this->assertTrue($client->pconnect('tls://' . $this->getHost(), $tls_port, 0,
+                                                    $persistent_id, 0, 0, $context));
+                $this->assertTrue($client->ping());
+                unset($client);
+            }
+
+            $this->assertEquals($connected, count(get_resources('stream-context')));
+            $this->assertTrue($first->close());
+            $this->assertLTE($before, count(get_resources('stream-context')));
+        } finally {
+            if ($first->isConnected()) {
+                $first->close();
+            }
+            if ($prev_pooling !== false) {
+                ini_set('redis.pconnect.pooling_enabled', $prev_pooling);
+            }
         }
     }
 
@@ -10545,16 +11266,33 @@ class Redis_Test extends TestSuite {
     public function testAnonymousClassSerializationFailure() {
         $this->redis->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_PHP);
 
-        $obj = new class() {};
+        $modes = [Redis::ATOMIC];
+        if ($this->haveMulti()) $modes[] = Redis::MULTI;
+        if ($this->havePipeline()) $modes[] = Redis::PIPELINE;
 
-        /* PHP versions differ in how anonymous classes are named in exceptions. */
-        $this->assertThrowsMatch(null, function () use ($obj) {
-            $this->redis->set('payload', $obj);
-        });
+        foreach (['set', 'getset'] as $method) {
+            foreach ($modes as $mode) {
+                $this->assertTrue($this->redis->set('payload', 'original'));
+                if ($mode != Redis::ATOMIC) $this->redis->multi($mode);
 
-        /* Ensure extension remains stable after failure */
-        $this->assertTrue($this->redis->set('after_failure', 'ok'));
-        $this->assertEquals('ok', $this->redis->get('after_failure'));
+                /* Neither anonymous classes nor client objects may be serialized. */
+                foreach ([new class() {}, $this->redis] as $obj) {
+                    $this->assertThrowsMatch(null, function () use ($obj, $method) {
+                        $this->redis->$method('payload', $obj);
+                    });
+                }
+
+                $result = $this->redis->set('after_failure', 'ok');
+                if ($mode == Redis::ATOMIC) {
+                    $this->assertTrue($result);
+                } else {
+                    $this->assertEquals([true], $this->redis->exec());
+                }
+
+                $this->assertEquals('original', $this->redis->get('payload'));
+                $this->assertEquals('ok', $this->redis->get('after_failure'));
+            }
+        }
     }
 
     public function testNotSerializable() {

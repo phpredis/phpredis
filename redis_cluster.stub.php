@@ -469,35 +469,35 @@ class RedisCluster {
     /**
      * @see \Redis::georadius()
      */
-    public function georadius(string $key, float $lng, float $lat, float $radius, string $unit, array $options = []): mixed;
+    public function georadius(string $key, float $lng, float $lat, float $radius, string $unit, ?array $options = []): mixed;
 
     /**
      * @see \Redis::georadius_ro()
      * @redis-readonly
      */
-    public function georadius_ro(string $key, float $lng, float $lat, float $radius, string $unit, array $options = []): mixed;
+    public function georadius_ro(string $key, float $lng, float $lat, float $radius, string $unit, ?array $options = []): mixed;
 
     /**
      * @see \Redis::georadiusbymember()
      */
-    public function georadiusbymember(string $key, string $member, float $radius, string $unit, array $options = []): mixed;
+    public function georadiusbymember(string $key, string $member, float $radius, string $unit, ?array $options = []): mixed;
 
     /**
      * @see \Redis::georadiusbymember_ro()
      * @redis-readonly
      */
-    public function georadiusbymember_ro(string $key, string $member, float $radius, string $unit, array $options = []): mixed;
+    public function georadiusbymember_ro(string $key, string $member, float $radius, string $unit, ?array $options = []): mixed;
 
     /**
      * @see https://redis.io/commands/geosearch
      * @redis-readonly
      */
-    public function geosearch(string $key, array|string $position, array|int|float $shape, string $unit, array $options = []): RedisCluster|array;
+    public function geosearch(string $key, array|string $position, array|int|float $shape, string $unit, ?array $options = []): RedisCluster|array;
 
     /**
      * @see https://redis.io/commands/geosearchstore
      */
-    public function geosearchstore(string $dst, string $src, array|string $position, array|int|float $shape, string $unit, array $options = []): RedisCluster|array|int|false;
+    public function geosearchstore(string $dst, string $src, array|string $position, array|int|float $shape, string $unit, ?array $options = []): RedisCluster|array|int|false;
 
     /**
      * @see \Redis::get()
@@ -1371,7 +1371,7 @@ class RedisCluster {
     /**
      * @see \Redis::xclaim()
      */
-    public function xclaim(string $key, string $group, string $consumer, int $min_iddle, array $ids, array $options): RedisCluster|string|array|false;
+    public function xclaim(string $key, string $group, string $consumer, int $min_iddle, array $ids, ?array $options = null): RedisCluster|string|array|false;
 
     /**
      * @see \Redis::xdel()

@@ -176,7 +176,7 @@ static int cluster_pipeline_send_buffers(redisCluster *c)
             continue;
         }
 
-        /* Reopening a FAILED socket frees its pipeline_cmd. */
+        /* The send path can disconnect the socket and free its buffer. */
         buf = item->sock->pipeline_cmd;
         memset(&item->sock->pipeline_cmd, 0, sizeof(item->sock->pipeline_cmd));
 
@@ -354,7 +354,8 @@ cluster_process_cmd(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     c->readonly = readonly && cluster_is_atomic(c);
 
     cmd = cmd_cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, c->flags);
-    if (cmd == NULL) {
+    if (UNEXPECTED(cmd == NULL || EG(exception))) {
+        redis_cmd_free_ex(cmd, 1);
         RETURN_FALSE;
     }
 
@@ -399,7 +400,8 @@ cluster_process_kw_cmd(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     c->readonly = readonly && cluster_is_atomic(c);
 
     cmd = cmd_cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, c->flags, kw, kw_len);
-    if (cmd == NULL) {
+    if (UNEXPECTED(cmd == NULL || EG(exception))) {
+        redis_cmd_free_ex(cmd, 1);
         RETURN_FALSE;
     }
 
@@ -1275,6 +1277,13 @@ cluster_send_slot_cmd(redisCluster *c, short slot, RedisCmd *cmd,
 }
 
 /* }}} */
+static zend_always_inline zend_bool
+cluster_node_is_master(const redisCluster *c, const redisClusterNode *node) {
+    /* ASK-only targets have no advertised ranges or mapped slot. A MOVED
+     * target can own a mapped slot before it has an advertised range. */
+    return node->slots.count > 0 || c->master[node->slot] == node;
+}
+
 /* {{{ proto array Redis::keys(string pattern) */
 PHP_METHOD(RedisCluster, keys) {
     redisCluster *c = GET_CONTEXT();
@@ -1305,7 +1314,7 @@ PHP_METHOD(RedisCluster, keys) {
 
     /* Iterate over our known nodes */
     ZEND_HASH_FOREACH_PTR(c->nodes, node) {
-        if (node == NULL) continue;
+        if (node == NULL || !cluster_node_is_master(c, node)) continue;
         if (cluster_send_slot_cmd(c, node->slot, cmd, TYPE_MULTIBULK) < 0) {
             php_error_docref(0, E_ERROR, "Can't send KEYS to %s:%d",
                 ZSTR_VAL(node->sock->host), node->sock->port);
@@ -2500,6 +2509,7 @@ PHP_METHOD(RedisCluster, _masters) {
 
     ZEND_HASH_FOREACH_PTR(c->nodes, node) {
         if (node == NULL) break;
+        if (!cluster_node_is_master(c, node)) continue;
 
         zval z_sub;
 

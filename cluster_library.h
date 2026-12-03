@@ -355,7 +355,7 @@ typedef struct clusterMultiCmd {
  * we don't encode errors, here as that's handled in the cluster structure. */
 typedef struct clusterReply {
     REDIS_REPLY_TYPE type;         /* Our reply type */
-    size_t integer;                /* Integer reply */
+    long long integer;            /* Signed 64-bit integer reply */
     long long len;                 /* Length of our string */
     char *str;                     /* String reply */
     long long elements;            /* Count of array elements */

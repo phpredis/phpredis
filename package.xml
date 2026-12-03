@@ -206,6 +206,8 @@ http://pear.php.net/dtd/package-2.0.xsd">
         <file role="test" name="RedisArrayTest.php"/>
         <file role="test" name="RedisClusterMalformedReplyServer.php"/>
         <file role="test" name="RedisClusterTest.php"/>
+        <file role="test" name="clusterReadonlyFailover.php"/>
+        <file role="test" name="clusterAskRedirect.php"/>
         <file role="test" name="RedisSentinelTest.php"/>
         <file role="test" name="RedisTest.php"/>
         <file role="test" name="TestRedis.php"/>
@@ -213,6 +215,8 @@ http://pear.php.net/dtd/package-2.0.xsd">
         <file role="test" name="getSessionData.php"/>
         <file role="test" name="regenerateSessionId.php"/>
         <file role="test" name="startSession.php"/>
+        <file role="test" name="sessionLazyWrite.php"/>
+        <file role="test" name="sessionLockRelease.php"/>
         <file role="test" name="SessionHelpers.php"/>
         <file role="test" name="make-cluster.sh"/>
         <file role="test" name="mkring.sh"/>
