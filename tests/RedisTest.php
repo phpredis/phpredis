@@ -707,10 +707,18 @@ class Redis_Test extends TestSuite {
         if ( ! $this->haveCommand('BLESS'))
             $this->markTestSkipped();
 
+        /* A pass that found nothing must not stop the next one from seeing
+         * new keys. This needs a node without NO-EVICT keys to start with. */
+        $empty = $this->blessScan('NO-EVICT', null, 'bless-iter');
+        $first = iterator_to_array($empty, false);
+
         $this->redis->set('bless-iter', 'value');
         $this->redis->bless('SET', 'bless-iter', 'NO-EVICT');
 
         try {
+            if ( ! $first)
+                $this->assertEquals(['bless-iter'], iterator_to_array($empty, false));
+
             $scan = $this->blessScan('NO-EVICT', null, 'bless-iter');
             $this->assertTrue($scan instanceof Iterator);
 
@@ -3117,6 +3125,26 @@ class Redis_Test extends TestSuite {
         $this->assertFalse(@$this->redis->sunioncard([]));
 
         $this->redis->del($ssets);
+
+        /* APPROX passed by reference is still sent. The reply can't show it. */
+        if ($this->getRedisClass() !== Redis::class)
+            return;
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        list($host, $port) = explode(':', stream_socket_get_name($server, false));
+        try {
+            $client = new Redis();
+            $this->assertTrue($client->connect($host, (int)$port, 1));
+            $peer = stream_socket_accept($server, 1);
+            fwrite($peer, ":1\r\n");
+            $opt = 'APPROX';
+            $this->assertEquals(1, $client->sunioncard(['k'], [&$opt]));
+            $this->assertStringContains("APPROX", fread($peer, 4096));
+            fclose($peer);
+        } finally {
+            fclose($server);
+        }
     }
 
     public function testDiffCard() {

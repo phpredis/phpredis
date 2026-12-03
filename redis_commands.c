@@ -3967,6 +3967,7 @@ static int fill_sunioncard_options(sunioncardOptions *dst, HashTable *ht) {
         return SUCCESS;
 
     ZEND_HASH_FOREACH_STR_KEY_VAL(ht, key, zv) {
+        ZVAL_DEREF(zv);
         if (key != NULL) {
             if (zend_string_equals_literal_ci(key, "LIMIT")) {
                 lval = zval_get_long(zv);
