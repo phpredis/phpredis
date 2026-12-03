@@ -104,7 +104,8 @@ cluster_process_cmd(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     c->readonly = readonly && cluster_is_atomic(c);
 
     cmd = cmd_cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, c->flags);
-    if (cmd == NULL) {
+    if (UNEXPECTED(cmd == NULL || EG(exception))) {
+        redis_cmd_free_ex(cmd, 1);
         RETURN_FALSE;
     }
 
@@ -138,7 +139,8 @@ cluster_process_kw_cmd(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     c->readonly = readonly && cluster_is_atomic(c);
 
     cmd = cmd_cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, c->flags, kw, kw_len);
-    if (cmd == NULL) {
+    if (UNEXPECTED(cmd == NULL || EG(exception))) {
+        redis_cmd_free_ex(cmd, 1);
         RETURN_FALSE;
     }
 
