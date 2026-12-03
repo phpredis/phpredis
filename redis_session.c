@@ -855,6 +855,7 @@ PS_CREATE_SID_FUNC(redis)
         }
 
         zend_string_release(pool->lock_status.session_key);
+        pool->lock_status.session_key = NULL;
         zend_string_release(sid);
 
         sid = NULL;
