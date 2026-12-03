@@ -627,14 +627,19 @@ PHP_METHOD(RedisBlessScanIterator, next) {
     scan->index++;
 }
 
-/* Restart from cursor zero, unless no key has been consumed yet. */
+/* Restart from cursor zero, unless no key has been consumed yet and the scan
+ * is not finished. A scan that ended without yielding a key must restart too,
+ * or the next pass would see nothing. */
 PHP_METHOD(RedisBlessScanIterator, rewind) {
     redisBlessScan *scan = redis_bless_scan_this(getThis());
 
     ZEND_PARSE_PARAMETERS_NONE();
 
-    if (scan->index == 0)
+    if (scan->index == 0 && (scan->more || (Z_TYPE(scan->page) == IS_ARRAY &&
+        zend_hash_get_current_data_ex(Z_ARRVAL(scan->page), &scan->pos))))
+    {
         return;
+    }
 
     zval_ptr_dtor(&scan->argv[scan->cursor]);
     ZVAL_STRINGL(&scan->argv[scan->cursor], "0", 1);
