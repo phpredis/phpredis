@@ -3213,7 +3213,8 @@ redis_sock_create(RedisSockType type, const char *host, int host_len, int port,
 }
 
 static int redis_uniqid(char *buf, size_t buflen) {
-    static unsigned long counter = 0;
+    /* Per thread: tokens only need to be unique on one thread's streams. */
+    ZEND_TLS unsigned long counter = 0;
     struct timeval tv;
 
     gettimeofday(&tv, NULL);
