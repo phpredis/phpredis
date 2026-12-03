@@ -854,10 +854,7 @@ PS_CREATE_SID_FUNC(redis)
             return sid;
         }
 
-        zend_string_release(pool->lock_status.session_key);
         zend_string_release(sid);
-
-        sid = NULL;
     }
 
     php_error_docref(NULL, E_WARNING,
