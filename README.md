@@ -8,6 +8,11 @@ The phpredis extension provides an API for communicating with the [Redis](http:/
 
 It is released under the [PHP License, version 3.01](http://www.php.net/license/3_01.txt).
 
+**Upgrading to 6.4.0:** Read the [compatibility notes](./CHANGELOG.md#upgrading-from-630-to-640),
+especially if you use `RedisCluster::zinter()` or `zunion()`: their previously
+swapped commands are corrected, so workarounds that swap the method names must
+be removed.
+
 You can send comments, patches, questions [here on github](https://github.com/phpredis/phpredis/issues), to [Michael](mailto:michael.grunder@gmail.com) ([Twitter](https://twitter.com/grumi78), <a rel="me" href="https://phpc.social/@mgrunder">Mastodon</a>), [Pavlo](mailto:p.yatsukhnenko@gmail.com) ([@yatsukhnenko](https://twitter.com/yatsukhnenko)), or [Nicolas](mailto:n.favrefelix@gmail.com) ([@yowgi](https://twitter.com/yowgi)).
 
 ## Sponsors
@@ -85,6 +90,13 @@ Sessions have a lifetime expressed in seconds and stored in the INI variable "se
 The session handler requires a version of Redis supporting `EX` and `NX` options of `SET` command (at least 2.6.12).
 phpredis can also connect to a unix domain socket: `session.save_path = "unix:///var/run/redis/redis.sock?persistent=1&weight=1&database=0"`.
 
+Since 6.4.0, when PHP's lazy-write timestamp callback finds a missing session key,
+the handler saves writable session data with `SETEX`. This can recreate a key
+deleted or expired during the request even if the session data is unchanged.
+This applies to both `redis` and `rediscluster` handlers. Whether empty sessions
+use this callback depends on the PHP version and session serializer; see the
+[compatibility notes](./CHANGELOG.md#other-intentional-behavior-changes).
+
 #### Examples
 
 Multiple Redis servers:
@@ -109,6 +121,11 @@ session.save_path = "tcp://127.0.0.1:6379?auth[]=user&auth[]=password&prefix=use
 
 **Support**: Locking feature is currently only supported for Redis setup with single master instance (e.g. classic master/slave Sentinel environment).
 So locking may not work properly in RedisArray or RedisCluster environments.
+
+The value of `<session_key>_LOCK` is an opaque ownership token. Since 6.4.0 it is
+normally a fresh 32-character random hex string, with `hostname|pid` retained
+only as a fallback if random-byte generation fails. Scripts must not depend on
+extracting a hostname or PID from this value. No lock migration is required.
 
 The following INI variables can be used to configure session locking:
 ~~~
@@ -4375,6 +4392,12 @@ This method is variadic and takes a dynamic number of arguments of various types
 
 ###### *Return value*
 The return value can be various types depending on what the server itself returns. No post processing is done to the returned value and it must be handled by the client code.
+
+Simple-string replies such as `OK` and `PONG` return `true` by default. Enable
+`Redis::OPT_REPLY_LITERAL` to receive the strings instead. Since 6.4.0, this option
+also applies to `Redis::rawCommand()` results returned by `exec()` in `MULTI` and
+`PIPELINE` modes; earlier versions returned `true` in those modes even with the
+option enabled.
 
 ###### *Example*
 ```php

@@ -7,6 +7,64 @@ and PhpRedis adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 # [6.4.0RC3] - Unreleased
 
+## Upgrading from 6.3.0 to 6.4.0
+
+The following bug fixes intentionally change observable behavior. These changes
+also apply to the 6.4.0 release candidates.
+
+### RedisCluster sorted-set intersection and union
+
+**Remove any workaround that swaps `RedisCluster::zinter()` and
+`RedisCluster::zunion()` when upgrading.** In 6.3.0, `zinter()` incorrectly sent
+`ZUNION` and `zunion()` sent `ZINTER`. In 6.4.0, each method sends the command its
+name describes. For sets containing `{a, b}` and `{b, c}`, `zinter()` now returns
+only `b`, while `zunion()` returns `a`, `b`, and `c` (ordered by their scores).
+An application that swapped the method names to compensate must undo that swap.
+The `Redis` methods and the `zinterstore()` / `zunionstore()` methods were not
+affected by this bug.
+
+### Other intentional behavior changes
+
+- **Command metadata:** `Redis::command()` and `RedisCluster::command()` now
+  preserve simple-string replies in command metadata, including flags and ACL
+  categories. For example, flags previously returned as `[true, true]` now
+  contain strings such as `['readonly', 'fast']`. Update code that expects
+  boolean elements; this correction does not require `OPT_REPLY_LITERAL`.
+- **Cluster ACL routing and arguments:** `RedisCluster::acl()` now honors its
+  key or `[host, port]` routing argument. In 6.3.0, valid calls were incorrectly
+  routed to slot 0 regardless of that argument. Check the intended target of
+  node-local ACL changes. The `$subcmd` argument now follows its declared
+  `string` type: non-string values under `strict_types=1`, and values that PHP
+  cannot coerce to a string in weak mode, throw `TypeError` instead of using
+  the previous general string conversion. Pass an explicit subcommand string.
+- **Session persistence during lazy writes:** For both the `redis` and
+  `rediscluster` session handlers, if PHP invokes the lazy-write timestamp
+  callback and `EXPIRE` reports a missing key, writable session data is now
+  saved with `SETEX`. A key deleted or expired during a request can therefore
+  be recreated even when the session data is unchanged. This supports PHP 8.6
+  strict session mode. Whether an empty session uses this callback depends on
+  the PHP version and session serializer; empty-session persistence is not
+  universally new behavior. A read-only session following a lock failure with
+  `redis.session.lock_failure_readonly=1` does not recreate the missing key.
+- **Literal replies in transactions and pipelines:** `Redis::rawCommand()` now
+  honors `OPT_REPLY_LITERAL` in `MULTI` and `PIPELINE`, as it already did for
+  immediate calls. With the option enabled, `exec()` results contain simple
+  strings such as `'OK'` and `'PONG'` instead of `true`. Update strict boolean
+  comparisons or disable the option if boolean status replies are required.
+- **Session lock values:** The `redis` session handler now normally stores a
+  fresh 32-character random hex token in `<session_key>_LOCK` instead of
+  `hostname|pid`. If random-byte generation fails, it falls back to the old
+  format. Monitoring and operations scripts must treat the value as opaque,
+  rather than extracting a hostname or PID. Both versions check ownership by
+  comparing the complete token, so this format change requires no lock migration
+  and allows old and new workers to coexist.
+- **Error precedence on unconnected clients:** `Redis::rawCommand()`,
+  `sortAsc()`, `sortAscAlpha()`, `sortDesc()`, and `sortDescAlpha()` now check
+  connection state before parsing arguments. Invalid calls on an unconnected
+  client can therefore throw `RedisException` before the previous argument
+  error or `false` return. Connect before invoking these methods and account
+  for connection exceptions in error handling.
+
 ## Compatibility notice: SCAN_PREFIX with omitted or null patterns
 
 **When upgrading from 6.3.0, pass an explicit pattern if you rely on prefix filtering in SCAN calls.**

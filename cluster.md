@@ -3,6 +3,15 @@ Redis Cluster
 
 Redis introduces cluster support as of version 3.0.0, and to communicate with a cluster using phpredis one needs to use the RedisCluster class.  For the majority of operations the RedisCluster class can act as a drop-in replacement for the Redis class without needing to modify how it's called. **This feature was added as the result of a generous sponsorship by [Tradesy](https://www.tradesy.com/)**
 
+## Upgrading to 6.4.0
+
+**`zinter()` and `zunion()` now execute the commands their names describe.** In
+6.3.0, `RedisCluster::zinter()` sent `ZUNION` and `RedisCluster::zunion()` sent
+`ZINTER`. Remove any workaround that swaps these method names when upgrading.
+The `zinterstore()` and `zunionstore()` methods were not affected.
+See the [6.4.0 compatibility notes](./CHANGELOG.md#upgrading-from-630-to-640)
+for the other intentional behavior changes.
+
 ## Creating and connecting to a cluster
 
 To maintain consistency with the RedisArray class, one can create and connect to a cluster either by passing it one or more 'seed' nodes, or by defining these in redis.ini as a 'named' cluster.
@@ -138,6 +147,11 @@ This operation can also be done in MULTI mode transparently.
 
 ## Directed node commands
 There are a variety of commands which have to be directed at a specific node.  In the case of these commands, the caller can either pass a key (which will be hashed and used to direct our command), or an array with host:port.
+
+Since 6.4.0, `acl()` correctly uses this routing argument; in 6.3.0, valid calls
+were incorrectly routed to slot 0. Check the target of node-local ACL changes
+when upgrading. Pass `$subcmd` as a string: it now follows the declared string
+type, including `TypeError` for non-string values under `strict_types=1`.
 
 ```php
 // This will be directed at the slot/node which would store "mykey"
