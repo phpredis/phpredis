@@ -7205,6 +7205,26 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    public function testRawCommandFloatFormatting() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('PhpRedis 6.x preserves snprintf float formatting');
+
+        foreach ([
+            [1e17, '1.0e+17'],
+            [5e-5, '5.0000000000000002e-5'],
+            [1e-5, '1.0000000000000001e-5'],
+            [1e-6, '9.9999999999999995e-7'],
+            [1.2345678901234567, '1.2345678901234567'],
+            [-0.0, '-0'],
+            [INF, 'INF'],
+            [-INF, '-INF'],
+            [NAN, 'NAN'],
+        ] as [$value, $expected]) {
+            $this->assertEquals($expected,
+                $this->rawCommandArray('{float}:key', ['ECHO', $value]));
+        }
+    }
+
     public function testEval() {
         if (version_compare($this->version, '2.5.0') < 0)
             $this->markTestSkipped();

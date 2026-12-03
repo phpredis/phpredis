@@ -318,20 +318,10 @@ void redis_cmd_cat_u64(RedisCmd *cmd, uint64_t u64) {
 }
 
 void redis_cmd_cat_double(RedisCmd *cmd, double dval) {
-#if PHP_VERSION_ID >= 80200
-    char buf[ZEND_DOUBLE_MAX_LENGTH], *nul;
-
-    zend_gcvt(dval, 17, '.', 'e', buf);
-
-    nul = memchr(buf, 0, sizeof(buf));
-    ZEND_ASSERT(nul != NULL);
-
-    redis_cmd_cat_str(cmd, buf, nul - buf);
-
-#else
     char buf[64], *p;
     int len;
 
+    /* Preserve 6.3.0 wire formatting on the 6.4 release branch. */
     len = snprintf(buf, sizeof(buf), "%.17g", dval);
 
     /* Legacy behavior locale fixup */
@@ -339,7 +329,6 @@ void redis_cmd_cat_double(RedisCmd *cmd, double dval) {
         *p = '.';
 
     redis_cmd_cat_str(cmd, buf, len);
-#endif
 }
 
 void redis_cmd_cat_zval_zstr(RedisCmd *cmd, zval *zv) {
