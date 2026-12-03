@@ -1942,6 +1942,30 @@ class Redis_Cluster_Test extends Redis_Test {
         $this->assertFalse(@$this->redis->waitaof([], 0, 0, 0));
     }
 
+    public function testWaitMulti() {
+        $key = uniqid();
+        $waitaof = $this->minVersionCheck('7.2.0') && $this->haveCommand('WAITAOF');
+
+        $this->redis->multi();
+        $this->assertEquals($this->redis, $this->redis->set($key, 'value'));
+        $this->assertEquals($this->redis, $this->redis->wait($key, 0, 0));
+        $expected = 2;
+        if ($waitaof) {
+            $this->assertEquals($this->redis, $this->redis->waitaof($key, 0, 0, 0));
+            $expected++;
+        }
+
+        $res = $this->redis->exec();
+        $this->assertIsArray($res, $expected);
+        $this->assertTrue($res[0]);
+        $this->assertIsInt($res[1]);
+        if ($expected > 2) {
+            $this->assertIsArray($res[2], 2);
+        }
+
+        $this->redis->del($key);
+    }
+
     protected function execWaitAOF() {
         return $this->redis->waitaof(uniqid(), 0, 0, 0);
     }
