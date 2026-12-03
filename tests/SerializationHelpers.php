@@ -1,5 +1,11 @@
 <?php
 
+class ThrowingWakeupValue {
+    public function __wakeup(): void {
+        throw new RuntimeException('Wakeup failed');
+    }
+}
+
 /* Named subclasses let serialization hooks restore native state explicitly. */
 trait RedisSerializationConstructor {
     private array $constructorArgs;

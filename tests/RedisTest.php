@@ -4917,6 +4917,86 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    /* Preserve 6.3's drain-and-throw behavior so the connection stays aligned. */
+    public function testThrowingErrorInsideArrayDrains() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis RESP2 reply handling');
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        [$host, $port] = explode(':', stream_socket_get_name($server, false));
+
+        $cases = [
+            /* [command, arguments, reply, throws] */
+            ['mget', [['a', 'b', 'c']], "*3\r\n$5\r\nfirst\r\n-LOADING simulated\r\n$5\r\nstale\r\n", true],
+            ['hgetall', ['h'], "*4\r\n$1\r\nk\r\n-LOADING simulated\r\n$1\r\nx\r\n$5\r\nstale\r\n", true],
+            ['zmscore', ['z', 'a', 'b', 'c'], "*3\r\n$1\r\n1\r\n-LOADING simulated\r\n$1\r\n2\r\n", true],
+            /* Non-throwing element errors still become false and keep the link */
+            ['mget', [['a', 'b', 'c']], "*3\r\n$5\r\nfirst\r\n-WRONGTYPE simulated\r\n$5\r\nstale\r\n", false],
+        ];
+
+        try {
+            foreach ([Redis::ATOMIC, Redis::PIPELINE, Redis::MULTI] as $mode) {
+                foreach ($cases as [$command, $args, $reply, $throws]) {
+                    $client = new Redis();
+                    $peer = null;
+                    try {
+                        $this->assertTrue($client->connect($host, (int)$port, 1, null, 0, 1));
+                        $peer = stream_socket_accept($server, 1);
+                        $this->assertTrue(is_resource($peer));
+                        $wire = $mode == Redis::MULTI ? "+OK\r\n+QUEUED\r\n*1\r\n" : '';
+                        $wire .= $reply . "$5\r\nfresh\r\n";
+                        $this->assertEquals(strlen($wire), fwrite($peer, $wire));
+
+                        $run = function ($client) use ($mode, $command, $args) {
+                            if ($mode != Redis::ATOMIC) $client->multi($mode);
+                            $res = $client->$command(...$args);
+                            return $mode == Redis::ATOMIC ? $res : $client->exec()[0];
+                        };
+
+                        if ($throws) {
+                            $this->assertThrowsMatch($client, $run, '/LOADING simulated/');
+                        } else {
+                            $this->assertEquals(['first', false, 'stale'], $run($client));
+                        }
+                        $this->assertTrue($client->isConnected());
+                        $this->assertEquals('fresh', $client->get('probe'));
+                    } finally {
+                        if (is_resource($peer)) fclose($peer);
+                        unset($client);
+                    }
+                }
+            }
+        } finally {
+            fclose($server);
+        }
+    }
+
+    public function testMGetThrowingWakeupDrains() {
+        require_once __DIR__ . '/SerializationHelpers.php';
+
+        $keys = ['{wakeup}:object', '{wakeup}:missing', '{wakeup}:tail'];
+        $this->redis->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_PHP);
+        $this->redis->set($keys[0], new ThrowingWakeupValue());
+        $this->redis->del($keys[1]);
+        $this->redis->set($keys[2], 'tail');
+        $this->redis->set('{wakeup}:probe', 'fresh');
+        $clientId = $this->rawCommandArray($keys[0], ['CLIENT', 'ID']);
+        $modes = [Redis::ATOMIC];
+        if ($this->haveMulti()) $modes[] = Redis::MULTI;
+        if ($this->havePipeline()) $modes[] = Redis::PIPELINE;
+
+        foreach ($modes as $mode) {
+            $this->assertThrowsMatch(null, function () use ($keys, $mode) {
+                if ($mode != Redis::ATOMIC) $this->redis->multi($mode);
+                $this->redis->mget($keys);
+                if ($mode != Redis::ATOMIC) $this->redis->exec();
+            }, '/Wakeup failed/');
+            $this->assertEquals('fresh', $this->redis->get('{wakeup}:probe'));
+            $this->assertEquals($clientId, $this->rawCommandArray($keys[0], ['CLIENT', 'ID']));
+        }
+    }
+
     public function testMultiEmpty()
     {
         $ret = $this->redis->multi()->exec();

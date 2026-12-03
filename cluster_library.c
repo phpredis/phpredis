@@ -3198,7 +3198,7 @@ static int mbulk_resp_loop_dbl(RedisSock *redis_sock, zval *z_result,
         if (line != NULL) {
             add_next_index_double(z_result, atof(line));
             efree(line);
-        } else if (EG(exception)) {
+        } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
         } else {
             add_next_index_bool(z_result, 0);
@@ -3247,7 +3247,7 @@ static int mbulk_resp_loop(RedisSock *redis_sock, zval *z_result,
             redis_unpack(redis_sock, line, line_len, &z_unpacked);
             add_next_index_zval(z_result, &z_unpacked);
             efree(line);
-        } else if (EG(exception)) {
+        } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
         } else {
             add_next_index_bool(z_result, 0);
@@ -3332,7 +3332,7 @@ static int mbulk_resp_loop_zipdbl(RedisSock *redis_sock, zval *z_result,
                 key = NULL;
                 efree(line);
             }
-        } else if (EG(exception)) {
+        } else if (redis_sock_read_failed(redis_sock)) {
             if (key) efree(key);
             return FAILURE;
         }
@@ -3355,7 +3355,7 @@ static int mbulk_resp_loop_assoc(RedisSock *redis_sock, zval *z_result,
         if (line != NULL) {
             redis_unpack(redis_sock, line, line_len, &z_unpacked);
             efree(line);
-        } else if (EG(exception)) {
+        } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
         } else {
             ZVAL_FALSE(&z_unpacked);
