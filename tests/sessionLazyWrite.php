@@ -1,7 +1,7 @@
 <?php
 
-[$script, $savePath, $id, $locking, $earlyRefresh, $changed, $expire] = $argv;
-ini_set('session.save_handler', 'redis');
+[$script, $handler, $savePath, $id, $locking, $earlyRefresh, $changed, $expire] = $argv;
+ini_set('session.save_handler', $handler);
 ini_set('session.save_path', $savePath);
 ini_set('session.use_strict_mode', '0');
 ini_set('session.lazy_write', '1');
@@ -28,10 +28,15 @@ if ($started) {
     /* Simulate expiration after the read without depending on timing. */
     if ($expire !== '') {
         [$host, $port, $auth, $key] = json_decode($expire, true);
-        $client = new Redis();
-        $client->connect($host, $port);
-        if ($auth !== null)
-            $client->auth($auth);
+        if ($handler === 'rediscluster') {
+            parse_str($savePath, $options);
+            $client = new RedisCluster(null, $options['seed'], 2, 2, false, $auth);
+        } else {
+            $client = new Redis();
+            $client->connect($host, $port);
+            if ($auth !== null)
+                $client->auth($auth);
+        }
         $client->del($key);
     }
     if ($changed)

@@ -962,7 +962,8 @@ PS_UPDATE_TIMESTAMP_FUNC(redis)
 
     efree(rstr);
 
-    if (missing) {
+    /* Preserve deletions and expirations that occurred after the read. */
+    if (missing && pool->session_key_missing) {
         /* A read-only session may refresh its TTL, but must not recreate data. */
         if (zend_ini_long_literal("redis.session.locking_enabled") &&
             !pool->lock_status.is_locked &&
@@ -1478,7 +1479,8 @@ PS_UPDATE_TIMESTAMP_FUNC(rediscluster) {
     /* Clean up */
     cluster_free_reply(reply, 1);
 
-    if (missing) {
+    /* Preserve deletions and expirations that occurred after the read. */
+    if (missing && c->session_key_missing) {
         return ps_write_rediscluster(mod_data, key, val, maxlifetime);
     }
 

@@ -10359,13 +10359,15 @@ class Redis_Test extends TestSuite {
 
     public function testSession_readonlyLazyWrite() {
         $this->testRequiresMode('cli');
-        if ($this->sessionSaveHandler() !== 'redis')
-            $this->markTestSkipped('Requires standalone Redis session locking');
+        $handler = $this->sessionSaveHandler();
+        if (!in_array($handler, ['redis', 'rediscluster'], true))
+            $this->markTestSkipped('Requires a PhpRedis session handler');
+        $locks = $handler === 'redis' ? ['busy', 'free', 'disabled'] : ['disabled'];
 
         foreach ([false, true] as $earlyRefresh) {
             if ($earlyRefresh && !$this->minVersionCheck('6.2'))
                 continue;
-            foreach (['busy', 'free', 'disabled'] as $lock) {
+            foreach ($locks as $lock) {
                 foreach ([false, true] as $expire) {
                     foreach ([false, true] as $changed) {
                         $runner = $this->sessionRunner();
@@ -10377,7 +10379,7 @@ class Redis_Test extends TestSuite {
                             $this->redis->setEx($lockKey, 60, 'another-owner');
 
                         try {
-                            $args = [$this->sessionSavePath(), $runner->getId(),
+                            $args = [$handler, $this->sessionSavePath(), $runner->getId(),
                                      (int)($lock !== 'disabled'), (int)$earlyRefresh, (int)$changed,
                                      $expire ? json_encode([$this->getHost(), $this->getPort(),
                                                             $this->getAuth(), $key]) : ''];
@@ -10409,11 +10411,11 @@ class Redis_Test extends TestSuite {
                             $expected = $expire ? false : $original;
                             if ($lock !== 'busy' && $changed)
                                 $expected = 'redis_test|s:7:"changed";';
-                            elseif ($lock !== 'busy' && !$earlyRefresh)
-                                $expected = $original;
                             $this->assertEquals($expected, $this->redis->get($key));
                         } finally {
-                            $this->redis->del($key, $lockKey);
+                            $this->redis->del($key);
+                            if ($lock !== 'disabled')
+                                $this->redis->del($lockKey);
                         }
                     }
                 }
