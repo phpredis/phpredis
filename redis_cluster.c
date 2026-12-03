@@ -3209,18 +3209,16 @@ void cluster_gen_wait_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw,
 
     c->readonly = 0;
 
-    if (cluster_send_slot_cmd(c, cmd->slot, cmd, reply_type) < 0) {
+    if (cluster_send_slot_cmd(c, cmd->slot, cmd,
+                              cluster_is_atomic(c) ? reply_type : TYPE_LINE) < 0)
+    {
         CLUSTER_THROW_EXCEPTION("Unable to send command at the specified node", 0);
         redis_cmd_free(cmd);
         RETURN_FALSE;
     }
 
-    if (cluster_is_atomic(c)) {
-        cluster_variant_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
-    } else {
-        cluster_enqueue_response(c, cmd->slot, cluster_variant_resp,
-                                 redis_empty_ctx);
-    }
+    cluster_process_directed_response(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
+                                      cmd->slot, cluster_variant_resp);
 
     redis_cmd_free(cmd);
 }
