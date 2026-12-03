@@ -2198,7 +2198,18 @@ cluster_long_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     if (c->reply_type != TYPE_INT) {
         CLUSTER_RETURN_FALSE(c);
     }
+#if SIZEOF_ZEND_LONG < 8
+    /* Out of range values become decimal strings, as in standalone replies. */
+    zval zv;
+    redis_zval_long_long(&zv, c->reply_len);
+    if (cluster_is_atomic(c)) {
+        ZVAL_COPY_VALUE(return_value, &zv);
+    } else {
+        add_next_index_zval(&c->multi_resp, &zv);
+    }
+#else
     CLUSTER_RETURN_LONG(c, c->reply_len);
+#endif
 }
 
 /* TYPE response handler */

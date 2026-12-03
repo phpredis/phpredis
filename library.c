@@ -1589,14 +1589,15 @@ PHP_REDIS_API int redis_long_response(INTERNAL_FUNCTION_PARAMETERS,
 
     const int64_t ret = phpredis_atoi64(response + 1);
 
+    /* Values that do not fit a long stay decimal strings, in either direction. */
     if (redis_sock_is_atomic(redis_sock)) {
-        if (ret > LONG_MAX) { /* overflow */
+        if (ret < LONG_MIN || ret > LONG_MAX) {
             RETVAL_STRINGL(response + 1, response_len - 1);
         } else {
             RETVAL_LONG((long)ret);
         }
     } else {
-        if (ret > LONG_MAX) { /* overflow */
+        if (ret < LONG_MIN || ret > LONG_MAX) {
             add_next_index_stringl(z_tab, response + 1, response_len - 1);
         } else {
             add_next_index_long(z_tab, (long)ret);
