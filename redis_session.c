@@ -114,7 +114,6 @@ typedef struct {
     redis_session_lock_status lock_status;
     RedisSock *lock_sock; /* Borrowed from the pool member that acquired the lock. */
     zend_bool session_key_missing;
-    int buster;
 } redis_pool;
 
 static void
@@ -601,6 +600,9 @@ lock_release(RedisSock *redis_sock, redis_session_lock_status *status) {
     if (!status->is_locked || status->lock_key == NULL)
         return;
 
+    /* Don't mistake an earlier command's error for this command's result. */
+    redis_sock_clear_err(redis_sock);
+
     switch (lock_release_cmd()) {
         case LOCK_DEL_DELEX:
             res = lock_release_delex(redis_sock, status);
@@ -799,7 +801,9 @@ PS_CLOSE_FUNC(redis)
 
     if (pool) {
         /* The prefixed session key may hash to a different pool member. */
-        if (pool->lock_sock && redis_sock_server_open(pool->lock_sock) == SUCCESS) {
+        if (pool->lock_status.is_locked && pool->lock_sock &&
+            redis_sock_server_open(pool->lock_sock) == SUCCESS)
+        {
             lock_release(pool->lock_sock, &pool->lock_status);
         }
 
