@@ -792,7 +792,11 @@ redis_sock_read_multibulk_reply_zval(RedisSock *redis_sock, zval *z_tab)
         return NULL;
     }
     redis_array_init_reply(z_tab, numElems);
-    redis_mbulk_reply_loop(redis_sock, z_tab, numElems, UNSERIALIZE_ALL);
+    if (redis_mbulk_reply_loop(redis_sock, z_tab, numElems, UNSERIALIZE_ALL) != SUCCESS) {
+        zval_ptr_dtor_nogc(z_tab);
+        ZVAL_NULL(z_tab);
+        return NULL;
+    }
 
     return z_tab;
 }
@@ -4161,16 +4165,26 @@ redis_add_reply_callback(RedisSock *redis_sock) {
 }
 
 void
+redis_free_fold_items(fold_item *items, size_t count)
+{
+    size_t i;
+
+    if (items == NULL)
+        return;
+
+    for (i = 0; i < count; i++) {
+        redis_cmd_ctx_free(items[i].ctx);
+    }
+
+    efree(items);
+}
+
+void
 redis_free_reply_callbacks(RedisSock *redis_sock)
 {
     if (redis_sock->reply_callback != NULL) {
-        size_t i;
-
-        for (i = 0; i < redis_sock->reply_callback_count; i++) {
-            redis_cmd_ctx_free(redis_sock->reply_callback[i].ctx);
-        }
-
-        efree(redis_sock->reply_callback);
+        redis_free_fold_items(redis_sock->reply_callback,
+                              redis_sock->reply_callback_count);
         redis_sock->reply_callback = NULL;
         redis_sock->reply_callback_count = 0;
         redis_sock->reply_callback_capacity = 0;
