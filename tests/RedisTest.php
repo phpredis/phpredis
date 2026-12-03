@@ -8796,11 +8796,14 @@ class Redis_Test extends TestSuite {
                     if ($mode != Redis::ATOMIC) $this->redis->multi($mode);
                     $integer = $this->rawCommandArray($key, ['INCRBY', $key, '0']);
                     $array = $this->rawCommandArray($key, ['BITFIELD', $key . ':bits', 'GET', 'i64', '0']);
+                    /* Typed integer replies have their own handlers. */
+                    $typed = $this->redis->incrBy($key, 0);
                     if ($mode == Redis::ATOMIC) {
                         $this->assertEquals($expected, $integer);
                         $this->assertEquals([$expected], $array);
+                        $this->assertEquals($expected, $typed);
                     } else {
-                        $this->assertEquals([$expected, [$expected]], $this->redis->exec());
+                        $this->assertEquals([$expected, [$expected], $expected], $this->redis->exec());
                     }
                     $this->assertEquals($decimal, $this->redis->get($key));
                 }
