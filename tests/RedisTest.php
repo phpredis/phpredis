@@ -9476,6 +9476,12 @@ class Redis_Test extends TestSuite {
         /* XGROUP DESTROY */
         $this->assertEquals(1, $this->redis->xGroup('DESTROY', $key, 'g1'));
 
+        /* Too few arguments for the operation */
+        foreach (['CREATE', 'SETID', 'CREATECONSUMER', 'DELCONSUMER'] as $op) {
+            $this->assertFalse(@$this->redis->xGroup($op, $key, 'g1'));
+        }
+        $this->assertFalse(@$this->redis->xGroup('DESTROY', $key));
+
         /* Populate some entries in stream 's' */
         $this->addStreamEntries('s', 2);
 
