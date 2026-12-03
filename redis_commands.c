@@ -4906,7 +4906,7 @@ redis_georadiusbymember_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
         Z_PARAM_DOUBLE(radius)
         Z_PARAM_STR(unit)
         Z_PARAM_OPTIONAL
-        Z_PARAM_ARRAY_HT_OR_NULL(opts)
+        Z_PARAM_ARRAY_HT(opts)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
     if (opts != NULL) {
@@ -4955,7 +4955,7 @@ redis_geosearch_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
         Z_PARAM_ZVAL(shape)
         Z_PARAM_STR(unit)
         Z_PARAM_OPTIONAL
-        Z_PARAM_ARRAY_HT_OR_NULL(opts)
+        Z_PARAM_ARRAY_HT(opts)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
     if (!validate_geosearch_shape_position(position, shape, &sopts)) {
@@ -5046,7 +5046,7 @@ redis_geosearchstore_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
         Z_PARAM_ZVAL(shape)
         Z_PARAM_STR(unit)
         Z_PARAM_OPTIONAL
-        Z_PARAM_ARRAY_HT_OR_NULL(opts)
+        Z_PARAM_ARRAY_HT(opts)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
     if (!validate_geosearch_shape_position(position, shape, &sopts)) {
@@ -6732,7 +6732,7 @@ RedisCmd *redis_xclaim_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
         Z_PARAM_LONG(min_idle)
         Z_PARAM_ARRAY_HT(ids)
         Z_PARAM_OPTIONAL
-        Z_PARAM_ARRAY_HT_OR_NULL(htopts)
+        Z_PARAM_ARRAY_HT(htopts)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
     /* At least one id is required */
