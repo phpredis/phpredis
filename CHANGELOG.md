@@ -32,26 +32,12 @@ a client name can now carry over to the next request on the same thread, and
 
 ### Other intentional behavior changes
 
-- **Command metadata:** `Redis::command()` and `RedisCluster::command()` now
-  preserve simple-string replies in command metadata, including flags and ACL
-  categories. For example, flags previously returned as `[true, true]` now
-  contain strings such as `['readonly', 'fast']`. Update code that expects
-  boolean elements; this correction does not require `OPT_REPLY_LITERAL`.
-- **Cluster ACL routing:** `RedisCluster::acl()` now honors its
-  key or `[host, port]` routing argument. In 6.3.0, valid calls were incorrectly
-  routed to slot 0 regardless of that argument. Check the intended target of
-  node-local ACL changes.
 - **Session persistence during lazy writes:** The `redis` and `rediscluster`
   handlers now persist a writable session with `SETEX` when both the opening
   read and the closing timestamp refresh find its key missing. This preserves
   new empty sessions with PHP 8.6's default serializer and strict session mode.
   If the opening read found the key, a timestamp refresh leaves subsequent
   deletion or expiry intact.
-- **Literal replies in transactions and pipelines:** `Redis::rawCommand()` now
-  honors `OPT_REPLY_LITERAL` in `MULTI` and `PIPELINE`, as it already did for
-  immediate calls. With the option enabled, `exec()` results contain simple
-  strings such as `'OK'` and `'PONG'` instead of `true`. Update strict boolean
-  comparisons or disable the option if boolean status replies are required.
 - **Session lock values:** The `redis` session handler now normally stores a
   fresh 32-character random hex token in `<session_key>_LOCK` instead of
   `hostname|pid`. If random-byte generation fails, it falls back to the old
@@ -59,22 +45,36 @@ a client name can now carry over to the next request on the same thread, and
   rather than extracting a hostname or PID. Both versions check ownership by
   comparing the complete token, so this format change requires no lock migration
   and allows old and new workers to coexist.
-- **Stream HELP replies:** `xGroup('HELP')` and `xInfo('HELP')` now return the
-  server's help lines as strings. In 6.3.0, `xGroup('HELP')` returned an array
-  of `true` values, and `xInfo('HELP')` returned `false` and left the reply
-  unread, so the next command on the connection failed.
+- **Cluster ACL routing:** `RedisCluster::acl()` now honors its
+  key or `[host, port]` routing argument. In 6.3.0, valid calls were incorrectly
+  routed to slot 0 regardless of that argument. Check the intended target of
+  node-local ACL changes.
 - **Hash field names in `hMGet()`, `hGetEx()`, and `hGetDel()`:** Only field
   names that PHP itself treats as integers, such as `'1'`, become integer array
   keys. Names such as `'01'`, `'+1'`, or `' 1'` stay string keys. In 6.3.0, they
   were converted to integers, so distinct fields could overwrite each other in
   the result.
+- **Literal replies in transactions and pipelines:** `Redis::rawCommand()` now
+  honors `OPT_REPLY_LITERAL` in `MULTI` and `PIPELINE`, as it already did for
+  immediate calls. With the option enabled, `exec()` results contain simple
+  strings such as `'OK'` and `'PONG'` instead of `true`. Update strict boolean
+  comparisons or disable the option if boolean status replies are required.
+- **Empty collection keys with `OPT_PREFIX`:** `sScan()`, `hScan()`, and
+  `zScan()` now prefix an empty key (`''` becomes `'app:'`), matching
+  `RedisCluster` and other commands. In 6.3.0, these calls returned `false`.
 - **`GEOSEARCH ... WITHHASH`:** Geohashes are always returned as integers, and
   replies with an unexpected shape return `false`. In 6.3.0, servers that send
   the geohash as a string, such as Dragonfly, produced a `float`. On 32-bit
   PHP, geohashes too large for an integer are returned as decimal strings.
-- **Empty collection keys with `OPT_PREFIX`:** `sScan()`, `hScan()`, and
-  `zScan()` now prefix an empty key (`''` becomes `'app:'`), matching
-  `RedisCluster` and other commands. In 6.3.0, these calls returned `false`.
+- **Stream HELP replies:** `xGroup('HELP')` and `xInfo('HELP')` now return the
+  server's help lines as strings. In 6.3.0, `xGroup('HELP')` returned an array
+  of `true` values, and `xInfo('HELP')` returned `false` and left the reply
+  unread, so the next command on the connection failed.
+- **Command metadata:** `Redis::command()` and `RedisCluster::command()` now
+  preserve simple-string replies in command metadata, including flags and ACL
+  categories. For example, flags previously returned as `[true, true]` now
+  contain strings such as `['readonly', 'fast']`. Update code that expects
+  boolean elements; this correction does not require `OPT_REPLY_LITERAL`.
 
 ### C extensions built against PhpRedis
 
