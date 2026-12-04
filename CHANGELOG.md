@@ -86,13 +86,11 @@ only the literal `app:` entry.
   `$redis->scan($iterator, '*')` produces `MATCH app:*` with prefix `app:`.
 - Pass `''` explicitly to retain the earlier prefix-only pattern (`MATCH app:`).
 
-## Compatibility with 6.3.0 for numeric hash fields
+## Fixed
 
-RC3 restores 6.3.0 behavior for `hMGet()`, `hGetEx()`, and `hGetDel()`.
-For example, passing `['01', '+1', '1']` requests the Redis field `"1"` once
-and returns its value under the PHP integer key `1`. Expiry and deletion also
-apply to `"1"`. RC1 and RC2 treated these spellings as distinct fields.
-`hMSet()` continues to write `'01'` literally.
+- Prevent integer overflow when `RedisCluster::del()` and `RedisCluster::unlink()`
+  [dce0ea0c](https://github.com/phpredis/phpredis/commit/dce0ea0c1f55f53e5addb77ea8973debdbb34e3f)
+  ([Michael Grunder](https://github.com/michael-grunder))
 
 # [6.4.0RC2] - 2026-11-30 ([GitHub](https://github.com/phpredis/phpredis/releases/tag/6.4.0RC2), [PECL](https://pecl.php.net/package/redis/6.4.0RC2))
 
