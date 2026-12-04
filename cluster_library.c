@@ -3102,15 +3102,20 @@ cluster_del_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c, RedisCmdCtx ctx)
     const clusterMultiCtx *mctx = ctx.ptr;
     zval *z_multi = Z_REFVAL(mctx->z_multi);
 
-    // If we get an invalid reply, inform the client
+    /* Skip invalid replies but still finalize if this is the last node, so
+     * the caller always gets a value. The running total is never negative,
+     * so the subtraction below cannot overflow. */
     if (c->reply_type != TYPE_INT) {
         php_error_docref(0, E_WARNING,
             "Invalid reply type returned for DEL command");
-        return;
+    } else if (c->reply_len < 0 ||
+               c->reply_len > ZEND_LONG_MAX - Z_LVAL_P(z_multi))
+    {
+        php_error_docref(0, E_WARNING,
+            "Invalid integer reply returned for DEL command");
+    } else {
+        Z_LVAL_P(z_multi) += c->reply_len;
     }
-
-    // Increment by the number of keys deleted
-    Z_LVAL_P(z_multi) += c->reply_len;
 
     if (mctx->last) {
         if (cluster_is_atomic(c)) {
