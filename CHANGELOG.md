@@ -54,9 +54,6 @@ a client name can now carry over to the next request on the same thread, and
   immediate calls. With the option enabled, `exec()` results contain simple
   strings such as `'OK'` and `'PONG'` instead of `true`. Update strict boolean
   comparisons or disable the option if boolean status replies are required.
-- **Empty collection keys with `OPT_PREFIX`:** `sScan()`, `hScan()`, and
-  `zScan()` now prefix an empty key (`''` becomes `'app:'`), matching
-  `RedisCluster` and other commands. In 6.3.0, these calls returned `false`.
 - **`GEOSEARCH ... WITHHASH`:** Geohashes are always returned as integers, and
   replies with an unexpected shape return `false`. In 6.3.0, servers that send
   the geohash as a string, such as Dragonfly, produced a `float`. On 32-bit
@@ -197,6 +194,7 @@ Changes since 6.3.0 add new Redis and Valkey commands, explicit reconnection API
   [cceb09d0](https://github.com/phpredis/phpredis/commit/cceb09d009542c9d7cef880605e99e77c631410b)
   ([michael-grunder](https://github.com/michael-grunder))
 - Preserve 6.x string conversion for command arguments, including false values and PHP floating-point precision
+- Fix a wrong-number-of-arguments error when `Redis::sScan()`, `Redis::hScan()`, or `Redis::zScan()` receives an empty collection key with a nonempty `OPT_PREFIX`
 - Restore 6.3.0 SCAN cursor compatibility by accepting boolean and floating-point initializers as a new scan while preserving exact string cursors above `PHP_INT_MAX`
   [59af2e3f](https://github.com/phpredis/phpredis/commit/59af2e3fc89cdafaff8d409e868aa062a5cda9ec)
   ([michael-grunder](https://github.com/michael-grunder))
