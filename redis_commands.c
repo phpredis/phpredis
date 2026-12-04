@@ -57,7 +57,7 @@ typedef struct geoOptions {
     int withcoord;
     int withdist;
     int withhash;
-    long count;
+    zend_long count;
     zend_bool any;
     geoSortType sort;
     geoStoreType store;
@@ -662,7 +662,7 @@ void redis_scan_cmd_append(RedisCmd *cmd, uint64_t cursor, const char *pat,
 RedisCmd *
 redis_fmt_scan_cmd(RedisSock *redis_sock, REDIS_SCAN_TYPE type, const char *key,
                    int key_len, uint64_t it, const char *pat, int pat_len,
-                   long count)
+                   zend_long count)
 {
     RedisCmd *cmd = redis_scan_cmd_create(redis_sock, type);
 
@@ -4371,14 +4371,14 @@ RedisCmd *redis_sort_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, co
             // Add LIMIT argument
             redis_cmd_cat_literal(cmd, "LIMIT");
 
-            long low, high;
+            zend_long low, high;
             if (Z_TYPE_P(zoff) == IS_STRING) {
-                low = atol(Z_STRVAL_P(zoff));
+                low = ZEND_STRTOL(Z_STRVAL_P(zoff), NULL, 10);
             } else {
                 low = Z_LVAL_P(zoff);
             }
             if (Z_TYPE_P(zcnt) == IS_STRING) {
-                high = atol(Z_STRVAL_P(zcnt));
+                high = ZEND_STRTOL(Z_STRVAL_P(zcnt), NULL, 10);
             } else {
                 high = Z_LVAL_P(zcnt);
             }
