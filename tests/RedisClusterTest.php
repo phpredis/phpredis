@@ -1733,6 +1733,9 @@ class Redis_Cluster_Test extends Redis_Test {
             $this->markTestSkipped();
 
         $this->assertInArray('default', $this->redis->acl('foo', 'USERS'));
+
+        // PHP converts an array subcommand to "Array", which the server rejects.
+        $this->assertFalse(@$this->redis->acl('foo', []));
     }
 
     public function testSession()

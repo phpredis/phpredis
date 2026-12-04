@@ -17,11 +17,7 @@ also apply to the 6.4.0 release candidates.
 **Remove any workaround that swaps `RedisCluster::zinter()` and
 `RedisCluster::zunion()` when upgrading.** In 6.3.0, `zinter()` incorrectly sent
 `ZUNION` and `zunion()` sent `ZINTER`. In 6.4.0, each method sends the command its
-name describes. For sets containing `{a, b}` and `{b, c}`, `zinter()` now returns
-only `b`, while `zunion()` returns `a`, `b`, and `c` (ordered by their scores).
-An application that swapped the method names to compensate must undo that swap.
-The `Redis` methods and the `zinterstore()` / `zunionstore()` methods were not
-affected by this bug.
+name describes.
 
 ### Persistent connections in ZTS builds
 
@@ -41,13 +37,10 @@ a client name can now carry over to the next request on the same thread, and
   categories. For example, flags previously returned as `[true, true]` now
   contain strings such as `['readonly', 'fast']`. Update code that expects
   boolean elements; this correction does not require `OPT_REPLY_LITERAL`.
-- **Cluster ACL routing and arguments:** `RedisCluster::acl()` now honors its
+- **Cluster ACL routing:** `RedisCluster::acl()` now honors its
   key or `[host, port]` routing argument. In 6.3.0, valid calls were incorrectly
   routed to slot 0 regardless of that argument. Check the intended target of
-  node-local ACL changes. The `$subcmd` argument now follows its declared
-  `string` type: non-string values under `strict_types=1`, and values that PHP
-  cannot coerce to a string in weak mode, throw `TypeError` instead of using
-  the previous general string conversion. Pass an explicit subcommand string.
+  node-local ACL changes.
 - **Session persistence during lazy writes:** The `redis` and `rediscluster`
   handlers now persist a writable session with `SETEX` when both the opening
   read and the closing timestamp refresh find its key missing. This preserves

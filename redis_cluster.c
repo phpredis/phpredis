@@ -2684,7 +2684,7 @@ static int redis_acl_op_readonly(const zend_string *op) {
 
 PHP_METHOD(RedisCluster, acl) {
     redisCluster *c = GET_CONTEXT();
-    zval *argv, *znode;
+    zval *argv, *znode, *zop;
     zend_string *op;
     cluster_cb cb;
     RedisCmd *cmd;
@@ -2692,7 +2692,7 @@ PHP_METHOD(RedisCluster, acl) {
 
     ZEND_PARSE_PARAMETERS_START(2, -1)
         Z_PARAM_ZVAL(znode)
-        Z_PARAM_STR(op)
+        Z_PARAM_ZVAL(zop)
         Z_PARAM_OPTIONAL
         Z_PARAM_VARIADIC('+', argv, argc)
     ZEND_PARSE_PARAMETERS_END();
@@ -2704,6 +2704,10 @@ PHP_METHOD(RedisCluster, acl) {
         RETURN_FALSE;
     }
 
+    if ((op = zval_try_get_string(zop)) == NULL) {
+        redis_cmd_free(cmd);
+        return;
+    }
     redis_cmd_cat_zstr(cmd, op);
 
     /* We have specialized handlers for GETUSER and LOG, whereas every other ACL
@@ -2723,6 +2727,7 @@ PHP_METHOD(RedisCluster, acl) {
 
     /* Can we use replicas? */
     c->readonly = redis_acl_op_readonly(op) && cluster_is_atomic(c);
+    zend_string_release(op);
 
     /* Kick off our command */
     if (cluster_send_slot_cmd(c, cmd->slot, cmd, TYPE_EOF) < 0) {
