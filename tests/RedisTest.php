@@ -7657,6 +7657,18 @@ class Redis_Test extends TestSuite {
             $redis->blPop([uniqid('exception-codes:', true)], 3);
         }, RedisException::ERR_NO_REPLY);
         $client->close();
+
+        /* An error that only begins with CLUSTERDOWN is not a cluster's.  One
+         * that a script returns under that very word cannot be told apart. */
+        $key = uniqid('exception-codes:', true);
+        $script = "redis.call('SET', KEYS[1], 'written'); return redis.error_reply(ARGV[1])";
+        foreach (['CLUSTERDOWNSTREAM app' => 0, 'CLUSTERDOWN app' => RedisException::ERR_REDIRECTED] as $error => $code) {
+            $this->assertExceptionCode($this->redis, function ($redis) use ($script, $key, $error) {
+                $redis->eval($script, [$key, $error], 1);
+            }, $code);
+            $this->assertEquals('written', $this->redis->get($key));
+            $this->redis->del($key);
+        }
     }
 
     public function testReconnectFailure() {

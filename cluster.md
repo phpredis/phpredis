@@ -65,6 +65,10 @@ The read timeout applies to every node connection. `setOption(Redis::OPT_READ_TI
 
 The code describes the command that failed. A command over keys in several slots (`del`, `unlink`, `mset`, `msetnx`, `mget`, `exists`, `touch`, ...) is sent as one command per slot, and the commands for the slots before the failing one may have been applied; inside `MULTI` the code describes the command that failed, not the transaction.
 
+`exec()` always throws with the code `0`. `EXEC` is sent to one node after the other, so when it fails for one node the nodes before it have already run their part, and no single code holds for the transaction.
+
+`ERR_REDIRECTED` is read from the reply. A script or function (`eval`, `evalsha`, `fcall`) can return an error that begins with `MOVED`, `ASK` or `CLUSTERDOWN` after it has written, so for those commands the code does not say that nothing ran.
+
 ## Keyspace map
 As previously described, RedisCluster makes an initial mapping of every master (and any slaves) on construction, which it uses to determine which nodes to direct a given command.  However, one of the core functionalities of Redis cluster is that this keyspace can change while the cluster is running.
 

@@ -240,7 +240,7 @@ The exception code tells whether the command may have been applied, so a caller 
 
 * `RedisException::ERR_NOT_SENT`: the command reached no server (for example the connection was lost or could not be made before the command was written), so it was not applied.
 * `RedisException::ERR_NO_REPLY`: the command was sent but its reply is missing or incomplete (a read error, a read timeout, the connection closed while reading), so it may or may not have been applied.
-* `RedisException::ERR_REDIRECTED`: a cluster node answered `MOVED`, `ASK` or `CLUSTERDOWN`, so the command did not run. `Redis` only sees this when it talks to a cluster node directly; for `RedisCluster` see [cluster.md](cluster.md#exception-codes).
+* `RedisException::ERR_REDIRECTED`: a cluster node answered `MOVED`, `ASK` or `CLUSTERDOWN`, so the command did not run. `Redis` only sees this when it talks to a cluster node directly; for `RedisCluster` see [cluster.md](cluster.md#exception-codes). The reply is all there is to go by: a script or function (`EVAL`, `EVALSHA`, `FCALL`) can return an error that begins with one of these words after it has written, so for those commands the code does not say that nothing ran.
 * `0`: any other error. The messages are unchanged.
 
 The code describes the part that failed. A pipeline, a `MULTI` block, a `RedisCluster` command over keys in several slots (`del`, `unlink`, `mset`, `msetnx`, `mget`, `exists`, `touch`, ...), which sends one command per slot, and a `RedisArray` call over several hosts are sent in parts, and the parts before the failing one may have been applied. The retry below is only safe for a single command to a single server:

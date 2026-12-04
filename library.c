@@ -333,6 +333,14 @@ redis_sock_errcmp(const RedisSock *redis_sock, const char *err, size_t errlen)
            memcmp(ZSTR_VAL(redis_sock->err), err, errlen) == 0;
 }
 
+/* Whether the last error begins with the passed word and the word ends there */
+static zend_always_inline zend_bool
+redis_sock_errword(const RedisSock *redis_sock, const char *word, size_t len)
+{
+    return redis_sock_errcmp(redis_sock, word, len) &&
+           (ZSTR_LEN(redis_sock->err) == len || ZSTR_VAL(redis_sock->err)[len] == ' ');
+}
+
 /* Helper function that will throw an exception for a small number of ERR codes
  * returned by Redis.  Typically we just return FALSE to the caller in the event
  * of an ERROR reply, but for the following error types:
@@ -369,7 +377,7 @@ redis_error_throw(const RedisSock *redis_sock)
         const int redirected = redis_sock_is_atomic(redis_sock) &&
                                (redis_sock_errcmp(redis_sock, ZEND_STRL("MOVED ")) ||
                                 redis_sock_errcmp(redis_sock, ZEND_STRL("ASK ")) ||
-                                redis_sock_errcmp(redis_sock, ZEND_STRL("CLUSTERDOWN")));
+                                redis_sock_errword(redis_sock, ZEND_STRL("CLUSTERDOWN")));
 
         REDIS_THROW_EXCEPTION(ZSTR_VAL(redis_sock->err),
                               redirected ? REDIS_ERR_REDIRECTED : 0);

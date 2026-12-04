@@ -561,8 +561,10 @@ cluster_set_err(redisCluster *c, const char *err, int err_len)
     }
     if (err != NULL && err_len > 0) {
         c->err = zend_string_init(err, err_len, 0);
+        /* The whole word: an error that only begins with it is not ours */
         if (err_len >= sizeof("CLUSTERDOWN") - 1 &&
-            !memcmp(err, "CLUSTERDOWN", sizeof("CLUSTERDOWN") - 1)
+            !memcmp(err, "CLUSTERDOWN", sizeof("CLUSTERDOWN") - 1) &&
+            (err_len == sizeof("CLUSTERDOWN") - 1 || err[sizeof("CLUSTERDOWN") - 1] == ' ')
         ) {
             c->clusterdown = 1;
         }

@@ -1636,7 +1636,8 @@ class RedisClusterException extends RuntimeException {
     /**
      * The cluster redirected the command and it was not followed (redirect
      * time limit, MULTI while resharding, CLUSTERDOWN, a redirect for a raw
-     * or node-directed command).
+     * or node-directed command).  A script or function may return such an
+     * error itself, after writing.
      *
      * @var int
      * @cvalue REDIS_ERR_REDIRECTED

@@ -171,6 +171,31 @@ class Redis_Cluster_Test extends Redis_Test {
             $this->assertExceptionCode($client, function ($client) use ($key) {
                 $client->blPop([$key], 3);
             }, RedisClusterException::ERR_NO_REPLY);
+
+            /* An error that only begins with CLUSTERDOWN is a script's own:
+             * no exception, and the cluster does not count as down */
+            $script = "redis.call('SET', KEYS[1], 'written'); return redis.error_reply(ARGV[1])";
+            $this->assertFalse($client->eval($script, [$key, 'CLUSTERDOWNSTREAM app'], 1));
+            $this->assertEquals('CLUSTERDOWNSTREAM app', $client->getLastError());
+            $this->assertEquals('written', $client->get($key));
+
+            /* Under the very word it cannot be told from a node's reply */
+            $this->assertExceptionCode($client, function ($client) use ($script, $key) {
+                $client->eval($script, [$key, 'CLUSTERDOWN app'], 1);
+            }, RedisClusterException::ERR_REDIRECTED);
+            $this->assertEquals(1, $client->del($key));
+
+            /* exec() keeps 0 whatever happened to EXEC: with several nodes,
+             * those before the failing one have run their part */
+            $id = $client->rawCommand($key, 'CLIENT', 'ID');
+            $this->assertEquals($client, $client->multi()->set($key, 'queued'));
+            $this->assertEquals(1, $this->redis->rawCommand($key, 'CLIENT', 'KILL', 'ID', (string)$id));
+            /* Give the close time to reach us */
+            usleep(100000);
+            $this->assertExceptionCode($client, function ($client) {
+                $client->exec();
+            }, 0);
+            $this->assertFalse($this->redis->get($key));
         } finally {
             $client->close();
         }
