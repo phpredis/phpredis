@@ -346,19 +346,6 @@ class TestSuite
         });
     }
 
-    protected function assertNoArguments(object $client, string $method): void {
-        try {
-            $client->$method('extra');
-        } catch (ArgumentCountError | ErrorException $ex) {
-            /* PHP 7 reports argument-count errors as warnings. */
-            $this->assertStringContains($method . '()', $ex->getMessage());
-            $this->assertPatternMatch('/expects (?:exactly )?0 (?:arguments|parameters)/', $ex->getMessage());
-            return;
-        }
-
-        $this->assert('%s::%s() accepted an extra argument', get_class($client), $method);
-    }
-
     protected function assertThrowsMatch($arg, callable $cb, $regex = NULL): void {
         $threw = $match = false;
 
