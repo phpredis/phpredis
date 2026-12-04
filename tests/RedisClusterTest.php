@@ -151,11 +151,12 @@ class Redis_Cluster_Test extends Redis_Test {
             return $ids;
         };
 
-        /* One key on every primary */
+        /* One key on every primary.  The node id tells them apart: two
+         * nodes may give out the same client id. */
         $keys = [];
         for ($i = 0; count($keys) < count($masters) && $i < 1000; $i++) {
             $key = "discard-connections:$i";
-            $keys[$client->rawCommand($key, 'CLIENT', 'ID')] = $key;
+            $keys[$client->rawCommand($key, 'CLUSTER', 'MYID')] = $key;
         }
         $this->assertEquals(count($masters), count($keys));
 
