@@ -627,14 +627,19 @@ PHP_METHOD(RedisBlessScanIterator, next) {
     scan->index++;
 }
 
-/* Restart from cursor zero, unless no key has been consumed yet. */
+/* Restart from cursor zero, unless no key has been consumed yet and the scan
+ * is not finished. A scan that ended without yielding a key must restart too,
+ * or the next pass would see nothing. */
 PHP_METHOD(RedisBlessScanIterator, rewind) {
     redisBlessScan *scan = redis_bless_scan_this(getThis());
 
     ZEND_PARSE_PARAMETERS_NONE();
 
-    if (scan->index == 0)
+    if (scan->index == 0 && (scan->more || (Z_TYPE(scan->page) == IS_ARRAY &&
+        zend_hash_get_current_data_ex(Z_ARRVAL(scan->page), &scan->pos))))
+    {
         return;
+    }
 
     zval_ptr_dtor(&scan->argv[scan->cursor]);
     ZVAL_STRINGL(&scan->argv[scan->cursor], "0", 1);
@@ -1484,17 +1489,17 @@ redis_response_enqueued(RedisSock *redis_sock)
     return ret;
 }
 
-PHP_REDIS_API int
-redis_sock_read_multibulk_multi_reply_loop(INTERNAL_FUNCTION_PARAMETERS,
-                                           RedisSock *redis_sock, zval *z_tab)
+static int
+read_multi_reply_items(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
+                       zval *z_tab, fold_item *items, size_t count)
 {
     fold_item *fi;
     uint8_t flags;
     size_t i;
 
     flags = redis_sock->flags;
-    for (i = 0; i < redis_sock->reply_callback_count; i++) {
-        fi = &redis_sock->reply_callback[i];
+    for (i = 0; i < count; i++) {
+        fi = &items[i];
         if (fi->fun) {
             zval z_ret = {0};
 
@@ -1503,6 +1508,9 @@ redis_sock_read_multibulk_multi_reply_loop(INTERNAL_FUNCTION_PARAMETERS,
             fi->fun(execute_data, &z_ret, redis_sock, z_tab, fi->ctx);
             zval_ptr_dtor(&z_ret);
             redis_sock->flags = flags;
+            /* A reset disconnect abandons the rest of the replies. */
+            if (redis_sock_is_atomic(redis_sock))
+                break;
             continue;
         }
         size_t len;
@@ -1514,7 +1522,7 @@ redis_sock_read_multibulk_multi_reply_loop(INTERNAL_FUNCTION_PARAMETERS,
             return FAILURE;
         }
 
-        while (redis_sock->reply_callback[++i].fun) {
+        while (items[++i].fun) {
             if (redis_response_enqueued(redis_sock) != SUCCESS) {
                 return FAILURE;
             }
@@ -1535,6 +1543,28 @@ redis_sock_read_multibulk_multi_reply_loop(INTERNAL_FUNCTION_PARAMETERS,
         }
     }
     return SUCCESS;
+}
+
+PHP_REDIS_API int
+redis_sock_read_multibulk_multi_reply_loop(INTERNAL_FUNCTION_PARAMETERS,
+                                           RedisSock *redis_sock, zval *z_tab)
+{
+    fold_item *items = redis_sock->reply_callback;
+    size_t count = redis_sock->reply_callback_count;
+    int ret;
+
+    /* Take ownership of the callbacks so a disconnect while a callback runs
+     * can't free the array or a context that is still in use. */
+    redis_sock->reply_callback = NULL;
+    redis_sock->reply_callback_count = 0;
+    redis_sock->reply_callback_capacity = 0;
+
+    ret = read_multi_reply_items(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock,
+                                 z_tab, items, count);
+
+    redis_free_fold_items(items, count);
+
+    return ret;
 }
 
 PHP_METHOD(Redis, pipeline)

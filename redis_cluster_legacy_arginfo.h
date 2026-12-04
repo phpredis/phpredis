@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 5f8dab99b82287bf01262decb2d4f6eb9fa682b1 */
+ * Stub hash: 69037af63f7b6f78c2b109d05f80241283f62425 */
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_class_RedisCluster___construct, 0, 0, 1)
 	ZEND_ARG_INFO(0, name)

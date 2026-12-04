@@ -162,9 +162,6 @@ Changes since 6.3.0 add new Redis and Valkey commands, explicit reconnection API
 - Prevent backoff option overflow and handle empty keys when prefixing
   [a2936256](https://github.com/phpredis/phpredis/commit/a29362563aa88883b39d717d597ff21bbba82309)
   ([michael-grunder](https://github.com/michael-grunder))
-- Prevent crashes by disabling cloning of `Redis`, `RedisArray`, and `RedisCluster` objects
-  [6e214c16](https://github.com/phpredis/phpredis/commit/6e214c169862af80e0215de068afc6e5c8aa7c40)
-  ([michael-grunder](https://github.com/michael-grunder))
 - Avoid persistent connection ID collisions and fix a connection pool memory leak
   [730dec06](https://github.com/phpredis/phpredis/commit/730dec06b60adab297ca2acc24b69b77bae9bf2d),
   [d90cfdb6](https://github.com/phpredis/phpredis/commit/d90cfdb6bdcab41da67df581786e291d985f601b)
