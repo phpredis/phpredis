@@ -68,15 +68,6 @@ a client name can now carry over to the next request on the same thread, and
   contain strings such as `['readonly', 'fast']`. Update code that expects
   boolean elements; this correction does not require `OPT_REPLY_LITERAL`.
 
-### C extensions built against PhpRedis
-
-Extensions that call PhpRedis's C functions must be updated:
-`ResultCallback` and `FailableResultCallback` now take a `RedisCmdCtx` by value
-instead of `void *`, `redis_sock_create()` takes a leading `RedisSockType`, and
-`redis_spprintf()`, `redis_sock_set_stream_context()`,
-`redis_key_prefix_zval()`, and `redis_get_methods()` were removed. PHP code is
-not affected.
-
 ## Compatibility notice: SCAN_PREFIX with omitted or null patterns
 
 **When upgrading from 6.3.0, pass an explicit pattern if you rely on prefix filtering in SCAN calls.**
