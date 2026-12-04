@@ -59,12 +59,6 @@ a client name can now carry over to the next request on the same thread, and
   rather than extracting a hostname or PID. Both versions check ownership by
   comparing the complete token, so this format change requires no lock migration
   and allows old and new workers to coexist.
-- **Error precedence on unconnected clients:** `Redis::rawCommand()`,
-  `sortAsc()`, `sortAscAlpha()`, `sortDesc()`, and `sortDescAlpha()` now check
-  connection state before parsing arguments. Invalid calls on an unconnected
-  client can therefore throw `RedisException` before the previous argument
-  error or `false` return. Connect before invoking these methods and account
-  for connection exceptions in error handling.
 - **Stream HELP replies:** `xGroup('HELP')` and `xInfo('HELP')` now return the
   server's help lines as strings. In 6.3.0, `xGroup('HELP')` returned an array
   of `true` values, and `xInfo('HELP')` returned `false` and left the reply

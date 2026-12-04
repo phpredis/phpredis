@@ -963,20 +963,12 @@ redis_process_request(RedisSock *redis_sock, RedisCmd *cmd) {
 }
 
 static void
-redis_process_cmd(INTERNAL_FUNCTION_PARAMETERS, redis_cmd_cb *cmd_cb,
-                  FailableResultCallback resp_cb)
+redis_dispatch_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
+                   RedisCmd *cmd, FailableResultCallback resp_cb)
 {
-    RedisSock *redis_sock;
     RedisCmdCtx ctx;
-    RedisCmd *cmd;
     int res;
 
-    redis_sock = redis_sock_get(getThis(), 0);
-    if (UNEXPECTED(redis_sock == NULL)) {
-        RETURN_FALSE;
-    }
-
-    cmd = cmd_cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock);
     if (UNEXPECTED(cmd == NULL || EG(exception))) {
         redis_cmd_free_ex(cmd, 1);
         RETURN_FALSE;
@@ -1014,6 +1006,22 @@ redis_process_cmd(INTERNAL_FUNCTION_PARAMETERS, redis_cmd_cb *cmd_cb,
     }
 }
 
+static void
+redis_process_cmd(INTERNAL_FUNCTION_PARAMETERS, redis_cmd_cb *cmd_cb,
+                  FailableResultCallback resp_cb)
+{
+    RedisSock *redis_sock;
+    RedisCmd *cmd;
+
+    redis_sock = redis_sock_get(getThis(), 0);
+    if (UNEXPECTED(redis_sock == NULL)) {
+        RETURN_FALSE;
+    }
+
+    cmd = cmd_cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock);
+    redis_dispatch_cmd(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock, cmd, resp_cb);
+}
+
 #define REDIS_METHOD(method, cmd_cb, resp_func) \
     PHP_METHOD(Redis, method) { \
         redis_process_cmd(INTERNAL_FUNCTION_PARAM_PASSTHRU, cmd_cb, resp_func); \
@@ -1030,9 +1038,7 @@ redis_process_kw_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, size_t kw_len
                      redis_kw_cmd_cb *cmd_cb, FailableResultCallback resp_cb)
 {
     RedisSock *redis_sock;
-    RedisCmdCtx ctx;
     RedisCmd *cmd;
-    int res;
 
     redis_sock = redis_sock_get(getThis(), 0);
     if (UNEXPECTED(redis_sock == NULL)) {
@@ -1040,41 +1046,7 @@ redis_process_kw_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, size_t kw_len
     }
 
     cmd = cmd_cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock, kw, kw_len);
-    if (UNEXPECTED(cmd == NULL || EG(exception))) {
-        redis_cmd_free_ex(cmd, 1);
-        RETURN_FALSE;
-    }
-
-    ctx = redis_cmd_pop_ctx(cmd);
-
-    if (redis_sock_is_pipeline(redis_sock)) {
-        pipeline_enqueue_cmd(redis_sock, cmd);
-        res = SUCCESS;
-    } else {
-        res = redis_sock_write_cmd(redis_sock, cmd) < 0 ? FAILURE : SUCCESS;
-    }
-
-    redis_cmd_free(cmd);
-
-    if (UNEXPECTED(res != SUCCESS)) {
-        redis_cmd_ctx_free(ctx);
-        RETURN_FALSE;
-    }
-
-    if (redis_sock_is_atomic(redis_sock)) {
-        resp_cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock, NULL, ctx);
-        redis_cmd_ctx_free(ctx);
-    } else {
-        if (!redis_sock_is_pipeline(redis_sock)) {
-            if (redis_response_enqueued(redis_sock) != SUCCESS) {
-                redis_cmd_ctx_free(ctx);
-                RETURN_FALSE;
-            }
-        }
-
-        redis_save_callback(redis_sock, resp_cb, ctx);
-        RETURN_ZVAL(getThis(), 1, 0);
-    }
+    redis_dispatch_cmd(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock, cmd, resp_cb);
 }
 
 PHP_METHOD(Redis, close)
@@ -1199,13 +1171,13 @@ PHP_METHOD(Redis, sPop)
 
 }
 
-static RedisCmd *
-generic_sort_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, int desc,
-                 int alpha)
+static void
+generic_sort_cmd(INTERNAL_FUNCTION_PARAMETERS, int desc, int alpha)
 {
     zend_string *key = NULL, *pattern = NULL, *store = NULL, *zpattern;
     zval *zele, *zget = NULL;
     zend_long offset = -1, count = -1;
+    RedisSock *redis_sock;
     RedisCmd *cmd;
 
     ZEND_PARSE_PARAMETERS_START(1, 6)
@@ -1216,17 +1188,17 @@ generic_sort_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, int desc,
         Z_PARAM_LONG(offset)
         Z_PARAM_LONG(count)
         Z_PARAM_STR(store)
-    ZEND_PARSE_PARAMETERS_END_EX(return NULL);
+    ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     /* Ensure we're sorting something, and we can get context */
-    if (ZSTR_LEN(key) == 0)
-        return NULL;
+    if (ZSTR_LEN(key) == 0 || (redis_sock = redis_sock_get(getThis(), 0)) == NULL)
+        RETURN_FALSE;
 
     /* Start constructing final command and append key */
     cmd = redis_cmd_create_literal(redis_sock, "SORT");
     if (!redis_cmd_cat_key_zstr(cmd, key)) {
         redis_cmd_free(cmd);
-        return NULL;
+        RETURN_FALSE;
     }
 
     /* BY pattern */
@@ -1268,11 +1240,11 @@ generic_sort_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, int desc,
         redis_cmd_cat_literal(cmd, "STORE");
         if (!redis_cmd_cat_key_zstr(cmd, store)) {
             redis_cmd_free(cmd);
-            return NULL;
+            RETURN_FALSE;
         }
     }
 
-    return cmd;
+    redis_dispatch_cmd(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock, cmd, redis_read_variant_reply);
 }
 
 PHP_METHOD(Redis, zPopMax)
@@ -1925,16 +1897,25 @@ PHP_METHOD(Redis, getAuth) {
     }
 }
 
-static RedisCmd *
-redis_rawcommand_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
+PHP_METHOD(Redis, rawcommand) {
+    RedisSock *redis_sock;
+    RedisCmd *cmd;
     zval *argv;
     int argc;
 
     ZEND_PARSE_PARAMETERS_START(1, -1)
         Z_PARAM_VARIADIC('+', argv, argc)
-    ZEND_PARSE_PARAMETERS_END_EX(return NULL);
+    ZEND_PARSE_PARAMETERS_END();
 
-    return redis_build_raw_cmd(argv, argc);
+    if ((cmd = redis_build_raw_cmd(argv, argc)) == NULL)
+        RETURN_FALSE;
+
+    if ((redis_sock = redis_sock_get(getThis(), 0)) == NULL) {
+        redis_cmd_free(cmd);
+        RETURN_FALSE;
+    }
+
+    redis_dispatch_cmd(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock, cmd, redis_read_raw_variant_reply);
 }
 
 /* Standalone keys and patterns have already been prefixed by the caller. */
@@ -2071,17 +2052,15 @@ PHP_METHOD(Redis, zscan) {
     generic_scan_cmd(INTERNAL_FUNCTION_PARAM_PASSTHRU, TYPE_ZSCAN);
 }
 
-#define REDIS_SORT_CMD_FUNC(name, desc, alpha) \
-    RedisCmd * \
-    redis_##name##_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) { \
-        return generic_sort_cmd(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock, \
-                                desc, alpha); \
+#define REDIS_SORT_METHOD(name, desc, alpha) \
+    PHP_METHOD(Redis, name) { \
+        generic_sort_cmd(INTERNAL_FUNCTION_PARAM_PASSTHRU, desc, alpha); \
     }
 
-REDIS_SORT_CMD_FUNC(sort_asc_numeric, 0, 0)
-REDIS_SORT_CMD_FUNC(sort_asc_alpha, 0, 1)
-REDIS_SORT_CMD_FUNC(sort_desc_numeric, 1, 0)
-REDIS_SORT_CMD_FUNC(sort_desc_alpha, 1, 1)
+REDIS_SORT_METHOD(sortAsc, 0, 0)
+REDIS_SORT_METHOD(sortAscAlpha, 0, 1)
+REDIS_SORT_METHOD(sortDesc, 1, 0)
+REDIS_SORT_METHOD(sortDescAlpha, 1, 1)
 
 /* REDIS_METHOD wrappers */
 
@@ -2162,7 +2141,6 @@ REDIS_METHOD(pfadd, redis_pfadd_cmd, redis_long_response);
 REDIS_METHOD(pfcount, redis_pfcount_cmd, redis_long_response);
 REDIS_METHOD(pfmerge, redis_pfmerge_cmd, redis_boolean_response);
 REDIS_METHOD(pubsub, redis_pubsub_cmd, redis_pubsub_response);
-REDIS_METHOD(rawcommand, redis_rawcommand_cmd, redis_read_raw_variant_reply);
 REDIS_METHOD(restore, redis_restore_cmd, redis_boolean_response);
 REDIS_METHOD(sMove, redis_smove_cmd, redis_1_response);
 REDIS_METHOD(script, redis_script_cmd, redis_read_variant_reply);
@@ -2170,10 +2148,6 @@ REDIS_METHOD(select, redis_select_cmd, redis_select_response);
 REDIS_METHOD(set, redis_set_cmd, redis_set_response);
 REDIS_METHOD(setBit, redis_setbit_cmd, redis_long_response);
 REDIS_METHOD(slowlog, redis_slowlog_cmd, redis_read_variant_reply);
-REDIS_METHOD(sortAsc, redis_sort_asc_numeric_cmd, redis_read_variant_reply);
-REDIS_METHOD(sortAscAlpha, redis_sort_asc_alpha_cmd, redis_read_variant_reply);
-REDIS_METHOD(sortDesc, redis_sort_desc_numeric_cmd, redis_read_variant_reply);
-REDIS_METHOD(sortDescAlpha, redis_sort_desc_alpha_cmd, redis_read_variant_reply);
 REDIS_METHOD(sunioncard, redis_sunioncard_cmd, redis_long_response);
 REDIS_METHOD(sdiffcard, redis_sdiffcard_cmd, redis_long_response);
 REDIS_METHOD(vadd, redis_vadd_cmd, redis_long_response);

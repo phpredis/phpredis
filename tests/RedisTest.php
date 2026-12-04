@@ -9200,6 +9200,23 @@ class Redis_Test extends TestSuite {
         $this->assertEquals(['Chico'], $this->redis->geosearch('{gk}dst', 'Chico', 1, 'm'));
     }
 
+    public function testUnconnectedArgumentPrecedence() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('PhpRedis standalone argument handling');
+
+        $client = (new ReflectionClass(Redis::class))->newInstanceWithoutConstructor();
+        $this->assertFalse(@$client->rawCommand(123));
+        $this->assertFalse(@$client->rawCommand('GET', []));
+
+        foreach (['sortAsc', 'sortAscAlpha', 'sortDesc', 'sortDescAlpha'] as $method) {
+            $this->assertFalse(@$client->$method(''));
+        }
+
+        $this->assertThrowsMatch($client, function ($client) {
+            $client->rawCommand('PING');
+        }, '/Redis server went away/');
+    }
+
     /* Test a 'raw' command */
     public function testRawCommand() {
         $key = uniqid();
