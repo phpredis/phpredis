@@ -139,6 +139,70 @@ class Redis_Cluster_Test extends Redis_Test {
         }
     }
 
+    /* discard() tells every node in the transaction and keeps its connections */
+    public function testDiscardKeepsConnections() {
+        $class = $this->getRedisClusterClass();
+        $client = new $class(NULL, self::$seeds, 5, 5, false, $this->getAuth());
+        $masters = $client->_masters();
+        $ids = function () use ($client, $masters) {
+            $ids = [];
+            foreach ($masters as $master)
+                $ids[] = $client->rawCommand($master, 'CLIENT', 'ID');
+            return $ids;
+        };
+
+        /* One key on every primary */
+        $keys = [];
+        for ($i = 0; count($keys) < count($masters) && $i < 1000; $i++) {
+            $key = "discard-connections:$i";
+            $keys[$client->rawCommand($key, 'CLIENT', 'ID')] = $key;
+        }
+        $this->assertEquals(count($masters), count($keys));
+
+        $before = $ids();
+        $client->multi();
+        foreach ($keys as $key)
+            $client->set($key, 'queued');
+        $this->assertTrue($client->discard());
+
+        $this->assertEquals($before, $ids());
+        foreach ($keys as $key)
+            $this->assertFalse($client->get($key));
+        $client->close();
+    }
+
+    /* A connection lost inside MULTI fails exec(), and discard() has nobody to
+     * tell.  The command after either connects again at once. */
+    public function testCommandAfterLostTransaction() {
+        $class = $this->getRedisClusterClass();
+        $key = uniqid('lost-transaction:', true);
+
+        foreach (['exec', 'discard'] as $end) {
+            $client = new $class(NULL, self::$seeds, 5, 5, false, $this->getAuth());
+            $id = $client->rawCommand($key, 'CLIENT', 'ID');
+            $this->assertEquals($client, $client->multi()->set($key, 'queued'));
+            $this->assertEquals(1, $this->redis->rawCommand($key, 'CLIENT', 'KILL', 'ID', (string)$id));
+            /* Give the close time to reach us */
+            usleep(100000);
+
+            if ($end == 'exec') {
+                $this->assertThrowsMatch($client, function ($client) {
+                    $client->exec();
+                }, '/EXEC/');
+            } else {
+                $this->assertTrue($client->discard());
+            }
+            $this->assertEquals(Redis::ATOMIC, $client->getMode());
+
+            $start = microtime(true);
+            $this->assertTrue($client->set($key, 'after'));
+            $this->assertLT(1, microtime(true) - $start);
+            $this->assertEquals('after', $client->get($key));
+            $this->assertEquals(1, $client->del($key));
+            $client->close();
+        }
+    }
+
     public function testReconnect() {
         $class = $this->getRedisClusterClass();
         $masters = $this->redis->_masters();

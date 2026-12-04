@@ -2350,6 +2350,10 @@ PHP_METHOD(RedisCluster, exec) {
     while (fi) {
         if (cluster_slot_master_sock(c, fi->slot)->mode == MULTI) {
             if ( cluster_send_exec(c, fi->slot) < 0) {
+                /* This node's connection is lost or out of step, and a socket
+                 * marked as failed is not opened again: close it, so that
+                 * the next command connects anew */
+                redis_sock_disconnect(cluster_slot_master_sock(c, fi->slot), 1, 1);
                 cluster_abort_exec(c);
                 CLUSTER_THROW_EXCEPTION("Error processing EXEC across the cluster", 0);
 
