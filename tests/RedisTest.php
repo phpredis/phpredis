@@ -317,6 +317,85 @@ class Redis_Test extends TestSuite {
         $this->assertFalse(@$this->redis->pubsub('numsub', 'not-an-array'));
     }
 
+    public function testSubscribeLoopEnd() {
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        list($host, $port) = explode(':', stream_socket_get_name($server, false));
+        $wire = "*3\r\n$9\r\nsubscribe\r\n$2\r\nch\r\n:1\r\n" .
+                "*3\r\n$7\r\nmessage\r\n$2\r\nch\r\n$2\r\nm1\r\n" .
+                "*3\r\n$7\r\nmessage\r\n$2\r\nch\r\n$2\r\nm2\r\n" .
+                "*3\r\n$11\r\nunsubscribe\r\n$2\r\nch\r\n:0\r\n";
+
+        try {
+            foreach (['unsubscribe', 'throw', 'eof'] as $end) {
+                $client = new Redis();
+                $peer = null;
+                try {
+                    $this->assertTrue($client->connect($host, (int)$port, 1, null, 0, 1));
+                    $peer = stream_socket_accept($server, 1);
+                    $this->assertTrue(is_resource($peer));
+                    $this->assertEquals(strlen($wire), fwrite($peer, $wire));
+                    if ($end == 'eof') fclose($peer);
+
+                    $heard = [];
+                    $cb = function ($redis, $channel, $message) use ($end, &$heard) {
+                        $heard[] = $message;
+                        if ($end == 'throw')
+                            throw new Exception('thrown by the callback');
+                        if ($end == 'unsubscribe' && $message == 'm2')
+                            $redis->unsubscribe(['ch']);
+                    };
+                    if ($end == 'unsubscribe') {
+                        $this->assertTrue($client->subscribe(['ch'], $cb));
+                        $this->assertEquals(['m1', 'm2'], $heard);
+                        $this->assertTrue($client->isConnected());
+                    } else if ($end == 'throw') {
+                        /* The loop ends at once with the callback's exception,
+                           and the connection, still subscribed, is dropped. */
+                        $this->assertThrowsMatch($client, function ($client) use ($cb) {
+                            $client->subscribe(['ch'], $cb);
+                        }, '/^thrown by the callback$/');
+                        $this->assertEquals(['m1'], $heard);
+                        $this->assertFalse($client->isConnected());
+                    } else {
+                        /* A lost connection leaves the socket failed, so the
+                           next command does not reconnect. */
+                        $this->assertThrowsMatch($client, function ($client) use ($cb) {
+                            $client->subscribe(['ch'], $cb);
+                        }, '/Connection lost/');
+                        $this->assertEquals(['m1', 'm2'], $heard);
+                        $this->assertThrowsMatch($client, function ($client) {
+                            $client->ping();
+                        });
+                        $read = [$server];
+                        $write = $except = null;
+                        $this->assertEquals(0, stream_select($read, $write, $except, 0, 100000));
+                    }
+                } finally {
+                    unset($client);
+                    if (is_resource($peer)) fclose($peer);
+                }
+            }
+        } finally {
+            fclose($server);
+        }
+    }
+
+    public function testSubscribeAfterFailedLoop() {
+        $sub =$this->newInstance();
+        $sub->setOption(Redis::OPT_READ_TIMEOUT, .1);
+
+        /* Nobody publishes, so each loop ends at the read timeout. The second
+           one must listen again rather than return true at once. */
+        foreach ([uniqid('first:'), uniqid('second:')] as $channel) {
+            $this->assertThrowsMatch($sub, function ($sub) use ($channel) {
+                $sub->subscribe([$channel], function () { });
+            }, '/read error/');
+            $this->assertFalse($sub->isConnected());
+        }
+        $this->assertEquals('after', $sub->echo('after'));
+    }
+
     /* These test cases were generated randomly.  We're just trying to test
        that PhpRedis handles all combination of arguments correctly. */
     public function testBitcount() {
