@@ -49,11 +49,6 @@ a client name can now carry over to the next request on the same thread, and
   key or `[host, port]` routing argument. In 6.3.0, valid calls were incorrectly
   routed to slot 0 regardless of that argument. Check the intended target of
   node-local ACL changes.
-- **Hash field names in `hMGet()`, `hGetEx()`, and `hGetDel()`:** Only field
-  names that PHP itself treats as integers, such as `'1'`, become integer array
-  keys. Names such as `'01'`, `'+1'`, or `' 1'` stay string keys. In 6.3.0, they
-  were converted to integers, so distinct fields could overwrite each other in
-  the result.
 - **Literal replies in transactions and pipelines:** `Redis::rawCommand()` now
   honors `OPT_REPLY_LITERAL` in `MULTI` and `PIPELINE`, as it already did for
   immediate calls. With the option enabled, `exec()` results contain simple
@@ -102,6 +97,14 @@ only the literal `app:` entry.
 - Pass `'*'` explicitly to match entries beginning with the prefix, for example
   `$redis->scan($iterator, '*')` produces `MATCH app:*` with prefix `app:`.
 - Pass `''` explicitly to retain the earlier prefix-only pattern (`MATCH app:`).
+
+## Compatibility with 6.3.0 for numeric hash fields
+
+RC3 restores 6.3.0 behavior for `hMGet()`, `hGetEx()`, and `hGetDel()`.
+For example, passing `['01', '+1', '1']` requests the Redis field `"1"` once
+and returns its value under the PHP integer key `1`. Expiry and deletion also
+apply to `"1"`. RC1 and RC2 treated these spellings as distinct fields.
+`hMSet()` continues to write `'01'` literally.
 
 # [6.4.0RC2] - 2026-11-30 ([GitHub](https://github.com/phpredis/phpredis/releases/tag/6.4.0RC2), [PECL](https://pecl.php.net/package/redis/6.4.0RC2))
 

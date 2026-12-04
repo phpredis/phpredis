@@ -2986,19 +2986,14 @@ RedisCmd *redis_hincrbyfloat_cmd(INTERNAL_FUNCTION_PARAMETERS,
 }
 
 static inline zval *coerce_hash_field(zval *zv, zval *aux) {
-    char buf[32];
     zend_long lv;
-    size_t len;
 
     if (UNEXPECTED(Z_TYPE_P(zv) == IS_STRING &&
                    is_numeric_string(Z_STRVAL_P(zv),
                                      Z_STRLEN_P(zv), &lv, NULL, 0) == IS_LONG))
     {
-        len = snprintf(buf, sizeof(buf), ZEND_LONG_FMT, lv);
-        if (len == Z_STRLEN_P(zv) && redis_strncmp(Z_STRVAL_P(zv), buf, len) == 0) {
-            ZVAL_LONG(aux, lv);
-            return aux;
-        }
+        ZVAL_LONG(aux, lv);
+        return aux;
     }
 
     return zv;
@@ -3021,7 +3016,7 @@ build_hash_context_ht(HashTable *htsrc, zend_bool (*cb)(const zval*)) {
         if (cb && !cb(zv))
             continue;
 
-        /* Legacy behavior: Integer strings become integer keys */
+        /* Keep 6.3.0 field coercion (including "01" to 1) until PhpRedis 7.0. */
         zv = coerce_hash_field(zv, &aux);
 
         if (Z_TYPE_P(zv) == IS_LONG) {

@@ -4494,10 +4494,8 @@ class Redis_Test extends TestSuite {
 
         $this->assertTrue($this->redis->hMset($hashKey, $payload));
 
-        $hmget = $this->redis->hMget($hashKey, $fields);
-        $this->assertEquals($payload, $hmget);
-
         foreach ($payload as $key => $value) {
+            $this->assertEquals($value, $this->redis->hGet($hashKey, $key));
             $this->assertTrue($this->redis->mset([$key => $value]));
             $this->assertEquals([$value], $this->redis->mget([$key]));
         }
@@ -4508,31 +4506,27 @@ class Redis_Test extends TestSuite {
         }
     }
 
-    public function testHMGetNumericFieldIdentity() {
-        $key = 'hash:numeric-field-identity';
+    public function testHMGetNumericFieldCoercion() {
+        $key = 'hash:numeric-field-coercion';
         $hash = [
             7 => 'seven', '+7' => 'plus-seven', '07' => 'zero-seven',
             -7 => 'negative-seven', '-07' => 'negative-zero-seven',
             0 => 'zero', '-0' => 'negative-zero', '00' => 'double-zero',
-            8 => 'eight', PHP_INT_MIN => 'min', PHP_INT_MAX => 'max',
+            '08' => 'padded-eight', '1e3' => 'exponent',
+            PHP_INT_MIN => 'min', PHP_INT_MAX => 'max',
         ];
 
         $this->assertIsInt($this->redis->del($key));
         $this->assertTrue($this->redis->hMSet($key, $hash));
 
-        /* Fetch aliases separately so a rewritten field cannot hide behind
-         * another requested field. Canonical integer strings keep integer keys. */
-        foreach ($hash as $field => $value) {
-            $this->assertEquals([$field => $value],
-                $this->redis->hMGet($key, [(string)$field]));
-        }
+        /* 6.3.0 compatibility: HMSET stores "08" literally and HMGET requests "8". */
+        $this->assertEquals('padded-eight', $this->redis->hGet($key, '08'));
+        $this->assertEquals([8 => false], $this->redis->hMGet($key, ['08']));
 
-        $fields = array_map('strval', array_keys($hash));
-        $fields = array_merge($fields, ['+8', '08', '-00', 'missing', 7, '07']);
-        $expected = $hash + ['+8' => false, '08' => false, '-00' => false, 'missing' => false];
-
-        /* Distinct spellings must survive together, including when another
-         * spelling exists but the requested field does not. Duplicates collapse. */
+        $fields = ['07', '+7', ' 7', '7', 7, '-07', '-0', '00', '08', '1e3',
+                   (string)PHP_INT_MIN, (string)PHP_INT_MAX];
+        $expected = [7 => 'seven', -7 => 'negative-seven', 0 => 'zero', 8 => false,
+                     '1e3' => 'exponent', PHP_INT_MIN => 'min', PHP_INT_MAX => 'max'];
         $this->assertEquals($expected, $this->redis->hMGet($key, $fields));
 
         $modes = [Redis::MULTI];
@@ -4545,7 +4539,7 @@ class Redis_Test extends TestSuite {
 
             $this->assertEquals([
                 $expected,
-                ['07' => 'zero-seven', '+7' => 'plus-seven', '-0' => 'negative-zero', 7 => 'seven'],
+                [7 => 'seven', 0 => 'zero'],
             ], $this->redis->exec());
         }
 
@@ -8485,6 +8479,11 @@ class Redis_Test extends TestSuite {
                 $this->assertBetween($val, $minTtl, $maxTtl);
             }
         }
+
+        $this->assertTrue($this->redis->hMSet('hash', [1 => 'one', '01' => 'padded']));
+        $expiry = $now + 600;
+        $this->assertEquals([1 => 'one'], $this->redis->hGetEx('hash', ['01'], ['EXAT' => $expiry]));
+        $this->assertEquals([$expiry, -1], $this->redis->hExpireTime('hash', ['1', '01']));
     }
 
     public function testHSetEx(): void {
@@ -8565,6 +8564,11 @@ class Redis_Test extends TestSuite {
 
         $this->assertEquals(['captain' => 'Sisko'], $this->redis->hgetdel('hash', ['captain']));
         $this->assertEquals(['ship' => 'Defiant'], $this->redis->hgetall('hash'));
+
+        $this->assertTrue($this->redis->hMSet('hash', [1 => 'one', '01' => 'padded']));
+        $this->assertEquals([1 => 'one'], $this->redis->hGetDel('hash', ['01']));
+        $this->assertFalse($this->redis->hExists('hash', '1'));
+        $this->assertEquals('padded', $this->redis->hGet('hash', '01'));
     }
 
     public function testHImport() {
