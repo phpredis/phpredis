@@ -80,7 +80,6 @@ class Redis_Cluster_Test extends Redis_Test {
     public function testSwapDB() { $this->markTestSkipped(); }
     public function testConnectException() { $this->markTestSkipped(); }
     public function testLastErrorAfterFailedConnect() { $this->markTestSkipped(); }
-    public function testZeroArgumentMethods() { $this->markTestSkipped(); }
     public function testTlsConnect() { $this->markTestSkipped(); }
     public function testTlsReconnect() { $this->markTestSkipped(); }
     public function testTlsPconnect() { $this->markTestSkipped(); }
