@@ -709,6 +709,13 @@ redis_subscribe_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 
         // If we have a return value free it
         zval_ptr_dtor(&z_ret);
+
+        /* An exception from the callback ends the loop and reaches the caller.
+         * Further callbacks would not run while it is pending. */
+        if (EG(exception)) {
+            goto failure;
+        }
+
         zval_ptr_dtor_nogc(&z_resp);
     }
 
@@ -719,8 +726,26 @@ redis_subscribe_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 error:
     zend_hash_destroy(subs);
     efree(subs);
+    zval_ptr_dtor_nogc(&z_resp);
+    RETVAL_FALSE;
+    return FAILURE;
+
 failure:
     zval_ptr_dtor_nogc(&z_resp);
+
+    /* The loop is over. Drop its callbacks, or the next subscribe() would add
+     * to them and return without listening, and drop the connection if it is
+     * still open, since it is still subscribed on the server. A socket the
+     * read already closed keeps its status. */
+    if (redis_sock->subs[i]) {
+        zend_hash_destroy(redis_sock->subs[i]);
+        efree(redis_sock->subs[i]);
+        redis_sock->subs[i] = NULL;
+    }
+    if (redis_sock->stream) {
+        redis_sock_disconnect(redis_sock, 1, 1);
+    }
+
     RETVAL_FALSE;
     return FAILURE;
 }

@@ -56,6 +56,8 @@ class Redis_Cluster_Test extends Redis_Test {
     public function testScanErrors() { $this->markTestSkipped(); }
     public function testConnectDatabaseSelect() { $this->markTestSkipped(); }
     public function testPersistentReadTimeoutWithoutPool() { $this->markTestSkipped(); }
+    public function testSubscribeLoopEnd() { $this->markTestSkipped(); }
+    public function testSubscribeAfterFailedLoop() { $this->markTestSkipped(); }
     /* BLESS SCAN cursors are per node, so RedisCluster needs a key or node */
     protected function blessScan(?string $directive, ?array $options = null, $node = 'bless') {
         return $this->redis->bless('SCAN', null, $directive, $options, $node);
