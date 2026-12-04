@@ -102,15 +102,15 @@ not affected.
 
 **When upgrading from 6.3.0, pass an explicit pattern if you rely on prefix filtering in SCAN calls.**
 
-With `OPT_SCAN` including `Redis::SCAN_PREFIX` and `OPT_PREFIX` set, `Redis::scan()`,
+With `OPT_SCAN` including `Redis::SCAN_PREFIX` and `OPT_PREFIX` set, `scan()`,
 `sScan()`, `hScan()`, and `zScan()` now omit the `MATCH` filter when the pattern is
-omitted or `null`. Results can therefore include keys, members, or hash fields
+omitted or `null`. This applies to both `Redis` and `RedisCluster` (the latter
+starting in 6.4.0RC3). Results can therefore include keys, members, or hash fields
 outside the configured prefix. The collection key passed to `sScan()`, `hScan()`,
 or `zScan()` is still prefixed normally.
 
 In 6.3.0, a prefix such as `app:` produced `MATCH app:` in this case, matching
-only the literal `app:` entry, **not** all entries beginning with `app:`.
-`RedisCluster` retains that earlier behavior in 6.4.0.
+only the literal `app:` entry.
 
 - Pass `'*'` explicitly to match entries beginning with the prefix, for example
   `$redis->scan($iterator, '*')` produces `MATCH app:*` with prefix `app:`.

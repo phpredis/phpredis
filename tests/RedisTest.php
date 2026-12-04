@@ -8285,6 +8285,48 @@ class Redis_Test extends TestSuite {
         $this->assertIsArray($all_keys, 0);
     }
 
+    public function testScanPrefixEmptyPattern() {
+        /* Keep the unprefixed key on the same cluster node as the prefixed keys. */
+        $prefix = '{' . uniqid('scan-prefix:') . '}:';
+        $outside = 'outside:' . $prefix;
+        $this->redis->set($outside, 'value');
+        $this->redis->setOption(Redis::OPT_PREFIX, $prefix);
+        $this->redis->setOption(Redis::OPT_SCAN, Redis::SCAN_PREFIX);
+        $this->redis->setOption(Redis::OPT_SCAN, Redis::SCAN_RETRY);
+
+        $this->redis->set('', 'value');
+        $this->redis->hMSet('hash', [$prefix => 'value', $outside => 'value']);
+        $this->redis->sAdd('set', $prefix, $outside);
+        $this->redis->zAdd('zset', 1, $prefix, 2, $outside);
+
+        $clusterClass = $this->getRedisClusterClass();
+        $nodeArgs = $this->redis instanceof $clusterClass ? ['hash'] : [];
+        foreach ([[], [null], ['']] as $pattern) {
+            $expected = $pattern === [''] ? [$prefix] : [$prefix, $outside];
+            foreach (['scan' => '', 'hscan' => 'hash', 'sscan' => 'set', 'zscan' => 'zset'] as $method => $key) {
+                $it = null;
+                $found = [];
+                do {
+                    $batch = $method === 'scan'
+                        ? $this->redis->scan($it, ...$nodeArgs, ...$pattern)
+                        : $this->redis->$method($key, $it, ...$pattern);
+                    if ($method === 'hscan' || $method === 'zscan') {
+                        $batch = array_keys($batch);
+                    } elseif ($method === 'scan' && $pattern !== ['']) {
+                        /* An unfiltered node scan also visits unrelated keys. */
+                        $batch = array_intersect($batch, $expected);
+                    }
+                    $found = array_merge($found, $batch);
+                } while ($it !== 0);
+                $this->assertEqualsCanonicalizing($expected, array_unique($found));
+            }
+        }
+
+        $this->redis->del('', 'hash', 'set', 'zset');
+        $this->redis->setOption(Redis::OPT_PREFIX, '');
+        $this->redis->del($outside);
+    }
+
     public function testMaxRetriesOption() {
         $maxRetriesExpected = 5;
         $this->redis->setOption(Redis::OPT_MAX_RETRIES, $maxRetriesExpected);

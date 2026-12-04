@@ -2613,7 +2613,7 @@ static void cluster_kscan_cmd(INTERNAL_FUNCTION_PARAMETERS,
     if (EG(exception) || completed)
         RETURN_FALSE;
 
-    if (c->flags->scan & REDIS_SCAN_PREFIX) {
+    if (pat && (c->flags->scan & REDIS_SCAN_PREFIX)) {
         pat_free = redis_key_prefix(c->flags, &pat, &pat_len);
     }
 
@@ -2775,7 +2775,7 @@ PHP_METHOD(RedisCluster, scan) {
     if (EG(exception) || completed)
         RETURN_FALSE;
 
-    if (c->flags->scan & REDIS_SCAN_PREFIX) {
+    if (pat && (c->flags->scan & REDIS_SCAN_PREFIX)) {
         pat_free = redis_key_prefix(c->flags, &pat, &pat_len);
     }
 
