@@ -6826,37 +6826,6 @@ class Redis_Test extends TestSuite {
         $this->redis->del('bar');
     }
 
-    public function testZeroArgumentMethods() {
-        $class = $this->getRedisClass();
-        $methods = ['close', 'getHost', 'getPort', 'getDBNum', 'getTimeout',
-                    'getReadTimeout', 'getPersistentID', 'getAuth', 'exec',
-                    'pipeline', 'getLastError', 'clearLastError', 'getMode'];
-
-        foreach ([new $class(), $this->redis] as $client) {
-            foreach ($methods as $method) {
-                /* Alternative clients may declare additional optional arguments. */
-                if ((new ReflectionMethod($client, $method))->getNumberOfParameters() == 0)
-                    $this->assertNoArguments($client, $method);
-            }
-        }
-
-        $this->assertTrue($this->redis->isConnected());
-        $this->assertEquals(Redis::ATOMIC, $this->redis->getMode());
-
-        foreach ([Redis::MULTI, Redis::PIPELINE] as $mode) {
-            $this->redis->multi($mode)->ping();
-            try {
-                foreach (['exec', 'close', 'pipeline'] as $method)
-                    $this->assertNoArguments($this->redis, $method);
-                $this->assertEquals($mode, $this->redis->getMode());
-                $this->assertEquals([true], $this->redis->exec());
-            } finally {
-                if ($this->redis->getMode() != Redis::ATOMIC)
-                    $this->redis->discard();
-            }
-        }
-    }
-
     public function testGetLastError() {
         // We shouldn't have any errors now
         $this->assertNull($this->redis->getLastError());

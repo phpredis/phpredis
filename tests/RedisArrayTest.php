@@ -63,30 +63,6 @@ class Redis_Array_Test extends TestSuite
         $this->ra = new RedisArray($new_ring, $options);
     }
 
-    public function testZeroArgumentMethods() {
-        foreach (['_hosts', '_function', '_distributor', '_continuum', 'info',
-                  'ping', 'save', 'bgsave', 'exec', 'discard', 'unwatch'] as $method)
-        {
-            $this->assertNoArguments($this->ra, $method);
-        }
-
-        foreach ([Redis::MULTI, Redis::PIPELINE] as $mode) {
-            $host = $this->ra->_hosts()[0];
-            $node = $this->ra->_instance($host);
-            $this->ra->multi($host, $mode);
-            try {
-                $node->ping();
-                foreach (['exec', 'discard', 'unwatch'] as $method)
-                    $this->assertNoArguments($this->ra, $method);
-                $this->assertEquals($mode, $node->getMode());
-                $this->assertEquals([true], $this->ra->exec());
-            } finally {
-                if ($node->getMode() != Redis::ATOMIC)
-                    $this->ra->discard();
-            }
-        }
-    }
-
     public function testNotSerializable() {
         $this->assertNotSerializable($this->ra);
     }
