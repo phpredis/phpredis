@@ -20,6 +20,24 @@ Changes since 6.3.0 add new Redis and Valkey commands, explicit reconnection API
 - [Scott Helme](https://github.com/ScottHelme)
 - [Ty](https://github.com/karock)
 
+## Compatibility notice: SCAN_PREFIX with omitted or null patterns
+
+**When upgrading from 6.3.0, pass an explicit pattern if you rely on prefix filtering in SCAN calls.**
+
+With `OPT_SCAN` including `Redis::SCAN_PREFIX` and `OPT_PREFIX` set, `scan()`,
+`sScan()`, `hScan()`, and `zScan()` now omit the `MATCH` filter when the pattern is
+omitted or `null`. This applies to both `Redis` and `RedisCluster` (the latter
+starting in 6.4.0RC3). Results can therefore include keys, members, or hash fields
+outside the configured prefix. The collection key passed to `sScan()`, `hScan()`,
+or `zScan()` is still prefixed normally.
+
+In 6.3.0, a prefix such as `app:` produced `MATCH app:` in this case, matching
+only the literal `app:` entry.
+
+- Pass `'*'` explicitly to match entries beginning with the prefix, for example
+  `$redis->scan($iterator, '*')` produces `MATCH app:*` with prefix `app:`.
+- Pass `''` explicitly to retain the earlier prefix-only pattern (`MATCH app:`).
+
 ## Fixed
 
 - Preserve SET conditional flags and comparison options, restore expiry validation in SET and MSETEX, and reject KEEPTTL combined with an explicit expiry
