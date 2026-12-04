@@ -9,86 +9,72 @@ and PhpRedis adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## Upgrading from 6.3.0 to 6.4.0
 
-The following bug fixes intentionally change observable behavior. These changes
-also apply to the 6.4.0 release candidates.
+These behavior changes also apply to the 6.4.0 release candidates.
 
 ### RedisCluster sorted-set intersection and union
 
 **Remove any workaround that swaps `RedisCluster::zinter()` and
-`RedisCluster::zunion()` when upgrading.** In 6.3.0, `zinter()` incorrectly sent
-`ZUNION` and `zunion()` sent `ZINTER`. In 6.4.0, each method sends the command its
-name describes.
+`RedisCluster::zunion()`.** In 6.3.0, each method sent the other's command.
+In 6.4.0, `zinter()` sends `ZINTER` and `zunion()` sends `ZUNION`.
 
 ### Persistent connections in ZTS builds
 
-**Thread-safe (ZTS) builds now honor `pconnect()` and `popen()`.** In 6.3.0,
-ZTS builds such as FrankenPHP or Apache with a threaded MPM silently opened a
-new, non-persistent connection for every request. In 6.4.0, each thread reuses
-its persistent connections across requests, as NTS builds always have. As with
-any persistent connection, server-side state such as the selected database or
-a client name can now carry over to the next request on the same thread, and
-`getPersistentID()` returns the persistent ID instead of `null`. Use
-`connect()` to keep the previous behavior.
+**Thread-safe (ZTS) builds now reuse persistent connections across requests on
+the same thread.** In 6.3.0, `pconnect()` and `popen()` opened a new connection
+on every request. On threaded servers such as FrankenPHP, the selected database
+and client name can now carry over, and `getPersistentID()` returns the
+persistent ID instead of `null`. Use `connect()` for a fresh connection.
 
 ### Other intentional behavior changes
 
-- **Session persistence during lazy writes:** The `redis` and `rediscluster`
-  handlers now persist a writable session with `SETEX` when both the opening
-  read and the closing timestamp refresh find its key missing. This preserves
-  new empty sessions with PHP 8.6's default serializer and strict session mode.
-  If the opening read found the key, a timestamp refresh leaves subsequent
-  deletion or expiry intact.
-- **Session lock values:** The `redis` session handler now normally stores a
-  fresh 32-character random hex token in `<session_key>_LOCK` instead of
-  `hostname|pid`. If random-byte generation fails, it falls back to the old
-  format. Monitoring and operations scripts must treat the value as opaque,
-  rather than extracting a hostname or PID. Both versions check ownership by
-  comparing the complete token, so this format change requires no lock migration
-  and allows old and new workers to coexist.
-- **Cluster ACL routing:** `RedisCluster::acl()` now honors its
-  key or `[host, port]` routing argument. In 6.3.0, valid calls were incorrectly
-  routed to slot 0 regardless of that argument. Check the intended target of
-  node-local ACL changes.
-- **Literal replies in transactions and pipelines:** `Redis::rawCommand()` now
-  honors `OPT_REPLY_LITERAL` in `MULTI` and `PIPELINE`, as it already did for
-  immediate calls. With the option enabled, `exec()` results contain simple
-  strings such as `'OK'` and `'PONG'` instead of `true`. Update strict boolean
-  comparisons or disable the option if boolean status replies are required.
-- **`GEOSEARCH ... WITHHASH`:** Geohashes are always returned as integers, and
-  replies with an unexpected shape return `false`. In 6.3.0, servers that send
-  the geohash as a string, such as Dragonfly, produced a `float`. On 32-bit
-  PHP, geohashes too large for an integer are returned as decimal strings.
-- **Stream HELP replies:** `xGroup('HELP')` and `xInfo('HELP')` now return the
-  server's help lines as strings. In 6.3.0, `xGroup('HELP')` returned an array
-  of `true` values, and `xInfo('HELP')` returned `false` and left the reply
-  unread, so the next command on the connection failed.
-- **Command metadata:** `Redis::command()` and `RedisCluster::command()` now
-  preserve simple-string replies in command metadata, including flags and ACL
-  categories. For example, flags previously returned as `[true, true]` now
-  contain strings such as `['readonly', 'fast']`. Update code that expects
-  boolean elements; this correction does not require `OPT_REPLY_LITERAL`.
+- **Session lazy writes.** The `redis` and `rediscluster` handlers use `SETEX`
+  when both the opening read and the closing timestamp refresh miss a writable
+  session's key. This preserves new empty sessions with PHP 8.6's default
+  serializer in strict session mode. If the opening read found the key, the
+  refresh leaves later deletion or expiry intact.
+- **Session locks.** Treat the value of `<session_key>_LOCK` as opaque. The
+  `redis` handler now uses a random 32-character hex token, falling back to
+  `hostname|pid` if random-byte generation fails. Old and new workers can
+  share locks without migration because both check the full token.
+- **Cluster ACL routing.** `RedisCluster::acl()` now routes commands to the
+  node identified by the key or `[host, port]`. In 6.3.0, valid calls went to
+  slot 0. Check the target of node-local ACL changes.
+- **Literal replies.** With `OPT_REPLY_LITERAL` enabled, `Redis::rawCommand()`
+  now preserves status strings in `MULTI` and `PIPELINE`, just as it does for
+  immediate calls. Update strict boolean checks on `exec()` results to accept
+  strings such as `'OK'` and `'PONG'`, or disable the option.
+- **Geosearch hashes.** `GEOSEARCH ... WITHHASH` returns integer geohashes,
+  using decimal strings for values above `PHP_INT_MAX` on 32-bit PHP. In
+  6.3.0, string hashes from servers such as Dragonfly became floats. An
+  unexpected reply shape now returns `false`.
+- **Stream help.** `xGroup('HELP')` and `xInfo('HELP')` now return arrays of
+  help lines. In 6.3.0, `xGroup('HELP')` returned an array of `true` values.
+  `xInfo('HELP')` returned `false` and left the reply unread, causing the
+  next command to fail.
+- **Command metadata.** `Redis::command()` and `RedisCluster::command()` now
+  preserve simple strings in metadata, including flags and ACL categories,
+  regardless of `OPT_REPLY_LITERAL`.
+  Code that expected `[true, true]` for flags now receives values such as
+  `['readonly', 'fast']`.
 
-## Compatibility notice: SCAN_PREFIX with omitted or null patterns
+### Compatibility notice: SCAN_PREFIX with omitted or null patterns
 
-**When upgrading from 6.3.0, pass an explicit pattern if you rely on prefix filtering in SCAN calls.**
+**Pass an explicit pattern if you rely on prefix filtering.** With
+`Redis::SCAN_PREFIX` enabled in `OPT_SCAN` and `OPT_PREFIX` set, `scan()`,
+`sScan()`, `hScan()`, and `zScan()` now omit `MATCH` when the pattern is
+omitted or `null`. Results can include keys, members, or hash fields outside
+the prefix. Collection keys still receive the prefix. This applies to
+`Redis` and, starting in 6.4.0RC3, `RedisCluster`.
 
-With `OPT_SCAN` including `Redis::SCAN_PREFIX` and `OPT_PREFIX` set, `scan()`,
-`sScan()`, `hScan()`, and `zScan()` now omit the `MATCH` filter when the pattern is
-omitted or `null`. This applies to both `Redis` and `RedisCluster` (the latter
-starting in 6.4.0RC3). Results can therefore include keys, members, or hash fields
-outside the configured prefix. The collection key passed to `sScan()`, `hScan()`,
-or `zScan()` is still prefixed normally.
-
-In 6.3.0, a prefix such as `app:` produced `MATCH app:` in this case, matching
-only the literal `app:` entry.
-
-- Pass `'*'` explicitly to match entries beginning with the prefix, for example
-  `$redis->scan($iterator, '*')` produces `MATCH app:*` with prefix `app:`.
-- Pass `''` explicitly to retain the earlier prefix-only pattern (`MATCH app:`).
+- Pass `'*'` to match all entries beginning with the prefix. For example,
+  `$redis->scan($iterator, '*')` sends `MATCH app:*` with the prefix `app:`.
+- Pass `''` to match only the prefix itself (`MATCH app:` in this example),
+  as an omitted pattern did in 6.3.0.
 
 ## Fixed
 
 - Prevent integer overflow when `RedisCluster::del()` and `RedisCluster::unlink()`
+  sum deletion counts across cluster nodes.
   [dce0ea0c](https://github.com/phpredis/phpredis/commit/dce0ea0c1f55f53e5addb77ea8973debdbb34e3f)
   ([Michael Grunder](https://github.com/michael-grunder))
 
