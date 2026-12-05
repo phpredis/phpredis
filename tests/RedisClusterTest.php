@@ -981,6 +981,20 @@ class Redis_Cluster_Test extends Redis_Test {
         $this->assertFalse($this->redis->msetnx([])); // set ø → FALSE
     }
 
+    /* An integer array key names the key with all of its digits */
+    public function testMSetIntegerKeys() {
+        if (PHP_INT_SIZE < 8)
+            $this->markTestSkipped();
+
+        $this->redis->del('3000000000', '-3000000000');
+
+        $this->assertTrue($this->redis->mset([3000000000 => 'a', -3000000000 => 'b']));
+        $this->assertEquals('a', $this->redis->get('3000000000'));
+        $this->assertEquals('b', $this->redis->get('-3000000000'));
+
+        $this->assertEquals(2, $this->redis->del('3000000000', '-3000000000'));
+    }
+
     public function testMultiKeyConversion() {
         foreach (['', 'key-conversion:'] as $prefix) {
             foreach (['del', 'unlink', 'mget'] as $method) {
