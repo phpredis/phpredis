@@ -333,12 +333,12 @@ redis_sock_errcmp(const RedisSock *redis_sock, const char *err, size_t errlen)
            memcmp(ZSTR_VAL(redis_sock->err), err, errlen) == 0;
 }
 
-/* Helper function that will throw an exception for a small number of ERR codes
- * returned by Redis.  Typically we just return FALSE to the caller in the event
- * of an ERROR reply, but for the following error types:
- *    1) MASTERDOWN
- *    2) AUTH
- *    3) LOADING
+/* Helper function that throws an exception for an error reply, unless its
+ * prefix is ERR (but not ERR AUTH), NOSCRIPT, NOQUORUM, NOGOODSLAVE, WRONGTYPE,
+ * BUSYGROUP or NOGROUP. For those the caller just returns FALSE. Only the
+ * single-reply readers and the variant reader call it; the dedicated array
+ * readers return FALSE for every error. The README describes this under
+ * "Class RedisException".
  */
 static void
 redis_error_throw(const RedisSock *redis_sock)
