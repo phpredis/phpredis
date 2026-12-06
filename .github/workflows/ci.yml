@@ -47,56 +47,29 @@ jobs:
   configured-deps:
     name: configured-deps (8.3)
     runs-on: ubuntu-latest
+    container: ghcr.io/phpredis/configured-deps:8.3@sha256:c5899ccd5d81daae3d7bb362e515fb2b4b040b9ed5760e64815b4cc91189f036
     timeout-minutes: 20
     steps:
       - name: Checkout PhpRedis
         uses: actions/checkout@v4
-
-      - name: Install liblzf
-        run: |
-          git clone --depth=1 https://github.com/nemequ/liblzf.git
-          cd liblzf
-          autoreconf -vi
-          CFLAGS=-fPIC ./configure --prefix="$GITHUB_WORKSPACE/liblzf"
-          make install
-
-      - name: Install liblz4
-        run: |
-          git clone -b v1.9.4 --depth=1 https://github.com/lz4/lz4
-          cd lz4/lib
-          PREFIX="$GITHUB_WORKSPACE/liblz4" make install
-
-      - name: Install libzstd
-        run: |
-          git clone -b v1.5.5 --depth=1 https://github.com/facebook/zstd
-          cd zstd
-          PREFIX="$GITHUB_WORKSPACE/libzstd" make install
-
-      - name: Install PHP 8.3
-        uses: shivammathur/setup-php@v2
-        with:
-          php-version: '8.3'
-          extensions: json, igbinary, msgpack, :redis
-          coverage: none
-          tools: none
 
       - name: Configure and build PhpRedis with distinct dep paths
         run: |
           phpize
           ./configure \
             --enable-redis-lz4 \
-            --with-liblz4="$GITHUB_WORKSPACE/liblz4" \
+            --with-liblz4=/opt/liblz4 \
             --enable-redis-lzf \
-            --with-liblzf="$GITHUB_WORKSPACE/liblzf" \
+            --with-liblzf=/opt/liblzf \
             --enable-redis-zstd \
-            --with-libzstd="$GITHUB_WORKSPACE/libzstd"
+            --with-libzstd=/opt/libzstd
           make -j"$(nproc)"
 
       - name: Check custom library paths
         run: |
           for lib in lzf lz4 zstd; do
-            grep "INCLUDES.*$GITHUB_WORKSPACE/lib$lib" Makefile
-            grep "REDIS_SHARED_LIBADD.*-L$GITHUB_WORKSPACE/lib$lib" Makefile
+            grep "^INCLUDES.*-I/opt/lib$lib/include" Makefile
+            grep "^REDIS_SHARED_LIBADD.*-L/opt/lib$lib/lib" Makefile
           done
 
       - name: Load extension with custom libraries
