@@ -542,12 +542,18 @@ static int get_key_val_ht(const redisCluster *c, HashTable *ht, HashPosition *pt
 
     // Now grab our value
     if ((z_val = zend_hash_get_current_data_ex(ht, ptr)) == NULL) {
+        if (kv->key_free) efree(kv->key);
         CLUSTER_THROW_EXCEPTION("Internal Zend HashTable error", 0);
         return -1;
     }
 
     // Serialize our value if required
     kv->val_free = redis_pack(c->flags,z_val,&(kv->val),&(kv->val_len));
+    if (UNEXPECTED(EG(exception))) {
+        if (kv->key_free) efree(kv->key);
+        if (kv->val_free) efree(kv->val);
+        return -1;
+    }
 
     // Success
     return 0;
@@ -763,7 +769,10 @@ static int cluster_mset_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
 
     // Process the first key/value pair outside of our loop
     zend_hash_internal_pointer_reset_ex(ht_arr, &ptr);
-    if (get_key_val_ht(c, ht_arr, &ptr, &kv) ==-1) return -1;
+    if (get_key_val_ht(c, ht_arr, &ptr, &kv) ==-1) {
+        cluster_multi_free(&mc);
+        return -1;
+    }
     zend_hash_move_forward_ex(ht_arr, &ptr);
 
     // Add this to our multi cmd, set slot, free key if we prefixed
@@ -777,6 +786,7 @@ static int cluster_mset_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
     while (zend_hash_has_more_elements_ex(ht_arr, &ptr) ==SUCCESS) {
         // Pull the next key/value pair
         if (get_key_val_ht(c, ht_arr, &ptr, &kv) ==-1) {
+            cluster_multi_free(&mc);
             return -1;
         }
 
@@ -971,12 +981,6 @@ cluster_send_slot_cmd(redisCluster *c, short slot, RedisCmd *cmd,
 }
 
 /* }}} */
-static zend_always_inline zend_bool
-cluster_node_is_master(const redisCluster *c, const redisClusterNode *node) {
-    /* ASK-only targets have no advertised ranges or mapped slot. A MOVED
-     * target can own a mapped slot before it has an advertised range. */
-    return node->slots.count > 0 || c->master[node->slot] == node;
-}
 
 /* {{{ proto array Redis::keys(string pattern) */
 PHP_METHOD(RedisCluster, keys) {
@@ -3261,18 +3265,16 @@ void cluster_gen_wait_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw,
 
     c->readonly = 0;
 
-    if (cluster_send_slot_cmd(c, cmd->slot, cmd, reply_type) < 0) {
+    if (cluster_send_slot_cmd(c, cmd->slot, cmd,
+                              cluster_is_atomic(c) ? reply_type : TYPE_LINE) < 0)
+    {
         CLUSTER_THROW_EXCEPTION("Unable to send command at the specified node", 0);
         redis_cmd_free(cmd);
         RETURN_FALSE;
     }
 
-    if (cluster_is_atomic(c)) {
-        cluster_variant_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
-    } else {
-        cluster_enqueue_response(c, cmd->slot, cluster_variant_resp,
-                                 redis_empty_ctx);
-    }
+    cluster_process_directed_response(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
+                                      cmd->slot, cluster_variant_resp);
 
     redis_cmd_free(cmd);
 }

@@ -254,6 +254,8 @@ class Runner {
     }
 
     private function buildPhpCmd(string $script, array $args): string {
+        // escapeshellarg() can discard non-ASCII session ID bytes in the C locale.
+        $args['id'] = rawurlencode($args['id']);
         return PhpSpawner::cmd($script) . ' ' . $this->appendCmdArgs($args);
     }
 

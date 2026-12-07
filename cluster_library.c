@@ -1415,8 +1415,9 @@ PHP_REDIS_API int cluster_reconnect(redisCluster *c) {
     } ZEND_HASH_FOREACH_END();
     socks = safe_emalloc(capacity, sizeof(*socks), 0);
 
+    /* Skip ASK-only targets. They are reopened on demand by a later ASK. */
     ZEND_HASH_FOREACH_PTR(c->nodes, node) {
-        if (node == NULL) continue;
+        if (node == NULL || !cluster_node_is_master(c, node)) continue;
         socks[count++] = node->sock;
         if (node->slaves) {
             ZEND_HASH_FOREACH_PTR(node->slaves, slave) {
@@ -1431,7 +1432,12 @@ PHP_REDIS_API int cluster_reconnect(redisCluster *c) {
     cluster_clear_error(c);
     for (size_t i = 0; i < count; i++) {
         if (redis_sock_reconnect(socks[i]) != SUCCESS) {
-            if (!EG(exception)) {
+            /* A dropped handshake throws RedisException. Report it as the
+             * documented RedisClusterException, which chains the original
+             * as its previous exception. */
+            if (!EG(exception) ||
+                !instanceof_function(EG(exception)->ce, redis_cluster_exception_ce))
+            {
                 CLUSTER_THROW_EXCEPTION(socks[i]->err ? ZSTR_VAL(socks[i]->err) :
                                         "Failed to reconnect", 0);
             }
@@ -2192,7 +2198,18 @@ cluster_long_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     if (c->reply_type != TYPE_INT) {
         CLUSTER_RETURN_FALSE(c);
     }
+#if SIZEOF_ZEND_LONG < 8
+    /* Out of range values become decimal strings, as in standalone replies. */
+    zval zv;
+    redis_zval_long_long(&zv, c->reply_len);
+    if (cluster_is_atomic(c)) {
+        ZVAL_COPY_VALUE(return_value, &zv);
+    } else {
+        add_next_index_zval(&c->multi_resp, &zv);
+    }
+#else
     CLUSTER_RETURN_LONG(c, c->reply_len);
+#endif
 }
 
 /* TYPE response handler */
@@ -3110,15 +3127,20 @@ cluster_del_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c, RedisCmdCtx ctx)
     const clusterMultiCtx *mctx = ctx.ptr;
     zval *z_multi = Z_REFVAL(mctx->z_multi);
 
-    // If we get an invalid reply, inform the client
+    /* Skip invalid replies but still finalize if this is the last node, so
+     * the caller always gets a value. The running total is never negative,
+     * so the subtraction below cannot overflow. */
     if (c->reply_type != TYPE_INT) {
         php_error_docref(0, E_WARNING,
             "Invalid reply type returned for DEL command");
-        return;
+    } else if (c->reply_len < 0 ||
+               c->reply_len > ZEND_LONG_MAX - Z_LVAL_P(z_multi))
+    {
+        php_error_docref(0, E_WARNING,
+            "Invalid integer reply returned for DEL command");
+    } else {
+        Z_LVAL_P(z_multi) += c->reply_len;
     }
-
-    // Increment by the number of keys deleted
-    Z_LVAL_P(z_multi) += c->reply_len;
 
     if (mctx->last) {
         if (cluster_is_atomic(c)) {
