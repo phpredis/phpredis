@@ -4261,7 +4261,8 @@ _**Description**_: Subscribe to channels. Warning: this function will probably c
 ###### *Parameters*
 *channels*: an array of channels to subscribe to
 *callback*: either a string or [$instance, 'method_name']. The callback function receives 3 parameters: the redis instance, the channel name, and the message.
-*return value*: Mixed. Any non-null return value in the callback will be returned to the caller.
+
+The callback's return value is ignored.
 
 Calling `$redis->unsubscribe()` inside the callback removes the provided channels. Once all channel subscriptions have been removed (for example by omitting the parameter so every channel is removed) PhpRedis leaves pub/sub mode and returns control to your script, which is the safest way to exit a `subscribe()` loop from within the callback.
 
@@ -4300,7 +4301,8 @@ _**Description**_: Subscribe to channels by pattern. Warning: this function will
 ###### *Parameters*
 *patterns*: An array of patterns to match
 *callback*: Either a string or an array with an object and method. The callback will get four arguments ($redis, $pattern, $channel, $message)
-*return value*: Mixed. Any non-null return value in the callback will be returned to the caller.
+
+The callback's return value is ignored.
 
 When you no longer need a pattern subscription call `$redis->punsubscribe()` from inside the callback. PhpRedis tracks the exact patterns you subscribed to and exits pub/sub mode once no patterns remain (including when the parameter is omitted to remove every pattern).
 
