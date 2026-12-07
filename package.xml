@@ -176,6 +176,7 @@ http://pear.php.net/dtd/package-2.0.xsd">
       <file role="src" name="redis_array_impl.h"/>
       <file role="src" name="redis_cluster.c"/>
       <file role="src" name="redis_cluster.h"/>
+      <file role="src" name="redis_readonly_commands.h"/>
       <file role="src" name="redis_cluster.stub.php"/>
       <file role="src" name="redis_cluster_arginfo.h"/>
       <file role="src" name="redis_cluster_legacy_arginfo.h"/>
@@ -204,6 +205,8 @@ http://pear.php.net/dtd/package-2.0.xsd">
       <dir name="tests">
         <file role="test" name="RedisArrayTest.php"/>
         <file role="test" name="RedisClusterTest.php"/>
+        <file role="test" name="clusterReadonlyFailover.php"/>
+        <file role="test" name="clusterAskRedirect.php"/>
         <file role="test" name="RedisSentinelTest.php"/>
         <file role="test" name="RedisTest.php"/>
         <file role="test" name="TestRedis.php"/>
@@ -211,6 +214,8 @@ http://pear.php.net/dtd/package-2.0.xsd">
         <file role="test" name="getSessionData.php"/>
         <file role="test" name="regenerateSessionId.php"/>
         <file role="test" name="startSession.php"/>
+        <file role="test" name="sessionLazyWrite.php"/>
+        <file role="test" name="sessionLockRelease.php"/>
         <file role="test" name="SessionHelpers.php"/>
         <file role="test" name="make-cluster.sh"/>
         <file role="test" name="mkring.sh"/>
@@ -235,10 +240,46 @@ http://pear.php.net/dtd/package-2.0.xsd">
     <configureoption name="enable-redis-lzf" prompt="enable lzf compression support?" default="no"/>
     <configureoption name="enable-redis-zstd" prompt="enable zstd compression support?" default="no"/>
     <configureoption name="enable-redis-msgpack" prompt="enable msgpack serializer support?" default="no"/>
+    <configureoption name="enable-redis-phpser" prompt="enable phpser serializer support?" default="no"/>
     <configureoption name="enable-redis-lz4" prompt="enable lz4 compression?" default="no"/>
     <configureoption name="with-liblz4" prompt="use system liblz4?" default="yes"/>
   </extsrcrelease>
   <changelog>
+    <release>
+      <stability>
+        <release>stable</release>
+        <api>stable</api>
+      </stability>
+      <version>
+        <release>6.3.0</release>
+        <api>6.2.0</api>
+      </version>
+      <date>2025-11-06</date>
+      <notes>
+    --- Sponsors ---
+
+    A-VISION Advertising - https://github.com/A-VISION-BV
+    Avtandil Kikabidze - https://github.com/akalongman
+    Geoffrey Hoffman - https://github.com/phpguru
+    Object Cache Pro for WordPress - https://objectcache.pro/
+    Open LMS - https://openlms.net/
+    Relay - https://relay.so
+    Salvatore Sanfilippo - https://github.com/antirez
+    Ty Karok - https://github.com/karock
+
+    --- 6.3.0 ---
+
+    This release introduces support for dozens of new commands, including hash
+    field expiration, Valkey’s DELIFEQ, and Redis vector set commands. It also
+    includes many bug fixes and performance improvements.
+
+    Fixed:
+
+    * Cloning our objects should not segfault [770034cc] (michael-grunder)
+    * Fix return type for `RedisCluster` `vgetattr` and `vsetattr`
+      [ab593f01] (michael-grunder)
+</notes>
+    </release>
     <release>
       <stability>
         <release>beta</release>

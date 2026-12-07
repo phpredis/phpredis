@@ -30,7 +30,8 @@ class Redis_Sentinel_Test extends TestSuite
 
     protected function newInstance()
     {
-        return new RedisSentinel(['host' => $this->getHost()]);
+        $class = $this->getRedisSentinelClass();
+        return new $class(['host' => $this->getHost()]);
     }
 
     public function setUp()
@@ -122,7 +123,7 @@ class Redis_Sentinel_Test extends TestSuite
         }
     }
 
-    protected function getClients(Redis $redis, string $cmd)
+    protected function getClients($redis, string $cmd)
     {
         $result = [];
 
@@ -132,8 +133,10 @@ class Redis_Sentinel_Test extends TestSuite
         foreach ($clients as $client) {
             $this->assertArrayKey($client, 'cmd');
             $this->assertArrayKey($client, 'id');
+            $this->assertArrayKey($client, 'name');
 
-            if ($client['cmd'] !== $cmd)
+            /* Sentinel peers also send PINGs on their named connections. */
+            if ($client['cmd'] !== $cmd || strpos($client['name'], 'sentinel-') === 0)
                 continue;
 
             $result[] = $client['id'];
@@ -143,14 +146,17 @@ class Redis_Sentinel_Test extends TestSuite
     }
 
     public function testPersistent() {
+        $redis_class = $this->getRedisClass();
+        $sentinel_class = $this->getRedisSentinelClass();
+
         /* I think the tests just use the default port */
-        $redis = new Redis;
+        $redis = new $redis_class;
         $redis->connect($this->getHost(), 26379);
 
         $id = null;
 
         for ($i = 0; $i < 3; $i++) {
-            $sentinel = new RedisSentinel([
+            $sentinel = new $sentinel_class([
                 'host' => $this->getHost(),
                 'persistent' => 'sentinel',
             ]);
@@ -158,15 +164,15 @@ class Redis_Sentinel_Test extends TestSuite
             $this->assertTrue($sentinel->ping());
 
             $clients = $this->getClients($redis, 'ping');
-            $this->assertArrayKey($clients, 0);
+            $this->assertIsArray($clients, 1);
 
             /* Capture the ping client */
             $id ??= $clients[0];
 
+            /* The same client should have been reused */
+            $this->assertArrayKeyEquals($clients, 0, $id);
+
             unset($sentinel);
         }
-
-        /* The same client should have been reused */
-        $this->assertArrayKeyEquals($clients, 0, $id);
     }
 }

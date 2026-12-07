@@ -162,9 +162,8 @@ typedef struct redisCluster {
     clusterFoldItem *multi_head;
     clusterFoldItem *multi_curr;
 
-    /* When we issue EXEC to nodes, we need to keep track of how many replies
-     * we have, as this can fail for various reasons (EXECABORT, watch, etc.) */
-    char multi_len[REDIS_CLUSTER_SLOTS];
+    /* EXEC success or failure, indexed by each master's representative slot. */
+    signed char multi_len[REDIS_CLUSTER_SLOTS];
 
     /* Variable to store MULTI response */
     zval multi_resp;
@@ -252,6 +251,13 @@ cluster_slot_slaves(const redisCluster *c, unsigned short slot)
 }
 
 static zend_always_inline zend_bool
+cluster_node_is_master(const redisCluster *c, const redisClusterNode *node) {
+    /* ASK-only targets have no advertised ranges or mapped slot. A MOVED
+     * target can own a mapped slot before it has an advertised range. */
+    return node->slots.count > 0 || c->master[node->slot] == node;
+}
+
+static zend_always_inline zend_bool
 cluster_is_atomic(const redisCluster *c)
 {
     return c->flags->mode != MULTI;
@@ -287,8 +293,8 @@ typedef struct clusterDistList {
  * we'll want to re-integrate into one running array, except for the last
  * command execution, in which we'll want to return the value (or add it) */
 typedef struct clusterMultiCtx {
-    /* Our running array */
-    zval *z_multi;
+    /* Shared reference to the running result. */
+    zval z_multi;
 
     /* How many keys did we request for this bit */
     int count;
@@ -316,7 +322,7 @@ typedef struct clusterMultiCmd {
  * we don't encode errors, here as that's handled in the cluster structure. */
 typedef struct clusterReply {
     REDIS_REPLY_TYPE type;         /* Our reply type */
-    size_t integer;                /* Integer reply */
+    long long integer;            /* Signed 64-bit integer reply */
     long long len;                 /* Length of our string */
     char *str;                     /* String reply */
     long long elements;            /* Count of array elements */
@@ -324,15 +330,15 @@ typedef struct clusterReply {
 } clusterReply;
 
 /* Direct variant response handler */
-clusterReply *cluster_read_resp(redisCluster *c, int status_strings);
+clusterReply *cluster_read_resp(const redisCluster *c, int status_strings);
 clusterReply *cluster_read_sock_resp(RedisSock *redis_sock,
-    REDIS_REPLY_TYPE type, char *line_reply, long long reply_len);
+    REDIS_REPLY_TYPE type, const char *line_reply, long long reply_len);
 void cluster_free_reply(clusterReply *reply, int free_data);
 
 /* Cluster distribution helpers for WATCH */
 HashTable *cluster_dist_create(void);
 void cluster_dist_free(HashTable *ht);
-int cluster_dist_add_key(redisCluster *c, HashTable *ht, zend_string *key);
+int cluster_dist_add_key(const redisCluster *c, HashTable *ht, zend_string *key);
 
 /* Aggregation for multi commands like MGET, MSET, and MSETNX */
 static zend_always_inline void
@@ -355,9 +361,9 @@ void cluster_multi_add(clusterMultiCmd *mc, const char *data, int data_len);
 void cluster_multi_fini(clusterMultiCmd *mc);
 
 /* Hash a key to it's slot, using the Redis Cluster hash algorithm */
-unsigned short cluster_hash_key_zval(zval *key);
+unsigned short cluster_hash_key_zval(const zval *key);
 unsigned short cluster_hash_key(const char *key, int len);
-unsigned short cluster_hash_key_zstr(zend_string *key);
+unsigned short cluster_hash_key_zstr(const zend_string *key);
 
 /* Validate and sanitize cluster construction args */
 zend_string** cluster_validate_args(double timeout, double read_timeout,
@@ -389,12 +395,14 @@ cluster_send_rcmd_ex(redisCluster *c, short slot, RedisCmd *cmd)
 }
 
 PHP_REDIS_API void cluster_disconnect(redisCluster *c, int force);
+PHP_REDIS_API int cluster_reconnect(redisCluster *c);
+PHP_REDIS_API void cluster_set_read_timeout(redisCluster *c);
 
 PHP_REDIS_API int cluster_send_exec(redisCluster *c, short slot);
 PHP_REDIS_API int cluster_send_discard(redisCluster *c, short slot);
 PHP_REDIS_API int cluster_abort_exec(redisCluster *c);
 
-PHP_REDIS_API short cluster_find_slot(redisCluster *c, const char *host,
+PHP_REDIS_API short cluster_find_slot(const redisCluster *c, const char *host,
     unsigned short port);
 PHP_REDIS_API int cluster_send_slot(redisCluster *c, short slot, const char *cmd,
     int cmd_len, REDIS_REPLY_TYPE rtype);
@@ -402,20 +410,20 @@ PHP_REDIS_API int cluster_send_slot(redisCluster *c, short slot, const char *cmd
 PHP_REDIS_API redisCluster *cluster_create(double timeout, double read_timeout,
     int failover, int persistent);
 PHP_REDIS_API void cluster_free(redisCluster *c, int free_ctx);
-PHP_REDIS_API void cluster_init_seeds(redisCluster *c, zend_string **seeds, uint32_t nseeds);
+PHP_REDIS_API void cluster_init_seeds(redisCluster *c, zend_string *const *seeds, uint32_t nseeds);
 REDIS_NODISCARD PHP_REDIS_API int cluster_map_keyspace(redisCluster *c);
 PHP_REDIS_API void cluster_free_node(redisClusterNode *node);
 
 /* Functions for interacting with cached slots maps */
 PHP_REDIS_API redisCachedCluster *cluster_cache_create(zend_string *hash, HashTable *nodes);
 PHP_REDIS_API void cluster_cache_free(redisCachedCluster *rcc);
-PHP_REDIS_API void cluster_init_cache(redisCluster *c, redisCachedCluster *rcc);
+PHP_REDIS_API void cluster_init_cache(redisCluster *c, const redisCachedCluster *rcc);
 
 /* Functions to facilitate cluster slot caching */
 
 PHP_REDIS_API void cluster_cache_store(zend_string *hash, HashTable *nodes);
 PHP_REDIS_API redisCachedCluster *cluster_cache_load(zend_string *hash);
-void cluster_cache_clear(redisCluster *c);
+void cluster_cache_clear(const redisCluster *c);
 
 /*
  * Redis Cluster response handlers.  Our response handlers generally take the
@@ -442,6 +450,8 @@ PHP_REDIS_API void cluster_hrandfield_resp(INTERNAL_FUNCTION_PARAMETERS, redisCl
 PHP_REDIS_API void cluster_zdiff_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     RedisCmdCtx ctx);
 PHP_REDIS_API void cluster_zadd_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
+    RedisCmdCtx ctx);
+PHP_REDIS_API void cluster_increx_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     RedisCmdCtx ctx);
 PHP_REDIS_API void cluster_zrandmember_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     RedisCmdCtx ctx);
