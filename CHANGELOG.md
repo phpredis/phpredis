@@ -5,7 +5,20 @@ All changes to phpredis will be documented in this file.
 We're basing this format on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and PhpRedis adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-# [6.4.0RC3] - Unreleased
+# [6.4.0RC3] - 2026-12-07 ([GitHub](https://github.com/phpredis/phpredis/releases/tag/6.4.0RC3), [PECL](https://pecl.php.net/package/redis/6.4.0RC3))
+
+Since 6.4.0RC2, this release fixes crashes in pipelines, streams, and session handling. It also prevents unintended writes after serialization errors and restores several 6.3.0 argument and reply conventions.
+
+### Sponsors :sparkling_heart:
+
+- [A-VISION Advisering en Begeleiding B.V.](https://github.com/A-VISION-BV)
+- [Avtandil Kikabidze](https://github.com/akalongman)
+- [Boring Observability](https://github.com/boring-o11y)
+- [Geoffrey Hoffman](https://github.com/phpguru)
+- [Open LMS](https://github.com/open-lms-open-source)
+- [Salvatore Sanfilippo](https://github.com/antirez)
+- [Scott Helme](https://github.com/ScottHelme)
+- [Ty](https://github.com/karock)
 
 ## Upgrading from 6.3.0 to 6.4.0
 
@@ -73,9 +86,105 @@ the prefix. Collection keys still receive the prefix. This applies to
 
 ## Fixed
 
-- Prevent integer overflow when `RedisCluster::del()` and `RedisCluster::unlink()`
-  sum deletion counts across cluster nodes.
+- Reject invalid or conflicting `DELEX` comparisons before sending the command, so a bad
+  option cannot turn a conditional delete into an unconditional one. Reject invalid
+  `XDELEX` and `XACKDEL` modes.
+  [8c7a7625](https://github.com/phpredis/phpredis/commit/8c7a76254c0b48fc6858ff7a38b18112953744cb)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Stop sending or queuing writes when serialization throws, including
+  `RedisCluster::mset()` and `msetnx()`, which could write empty values.
+  [e958ca9d](https://github.com/phpredis/phpredis/commit/e958ca9dd357b6212b92339a5dbd56c96c479b88), [acf76838](https://github.com/phpredis/phpredis/commit/acf7683842454796766a65b31d434b0091bdc50b)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Prevent a use-after-free when a pipelined subscription loses its connection.
+  [ddaada0e](https://github.com/phpredis/phpredis/commit/ddaada0e0de3c6977ff9079ab35cf25a5c9b46b9)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Prevent a crash when `xGroup()` is missing required arguments. Route `XGROUP HELP` and
+  `XINFO HELP` correctly in a cluster and return the help lines in immediate and queued
+  calls.
+  [df7e9882](https://github.com/phpredis/phpredis/commit/df7e9882ef07a5762e20fdceae594d34e3c08894), [4ea608d4](https://github.com/phpredis/phpredis/commit/4ea608d492ed16b1f578758b09341ab31ddb9ff3)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Keep the connection in sync after an exception while decoding an array. In cluster
+  replies such as `GEOHASH`, return `false` for each missing element and consume the rest
+  of the reply.
+  [19730e5f](https://github.com/phpredis/phpredis/commit/19730e5f8dd50e777e877e68c9322bc2596c441e), [c5c80df5](https://github.com/phpredis/phpredis/commit/c5c80df5e6c7313c7e5ad3795136b9a7589fd569)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Parse signed 64-bit integer replies and reject malformed numeric headers. On 32-bit PHP,
+  return out-of-range integers and large `GEOSEARCH WITHHASH` values as decimal strings.
+  Preserve 64-bit `XCLAIM TIME` and `IDLE` arguments.
+  [887dd86a](https://github.com/phpredis/phpredis/commit/887dd86acb9a00380a4a6324731b2b0454bff769), [3fc53d8e](https://github.com/phpredis/phpredis/commit/3fc53d8e67dec5718ec59480aa93d3eb0c1bba0c), [4327158b](https://github.com/phpredis/phpredis/commit/4327158b18ce07d94c70c8e3f984455dc76bbd1d), [adc485f2](https://github.com/phpredis/phpredis/commit/adc485f25f6f66bc798ed5311c14620ffd6f2647)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Release unused stream contexts when reusing persistent connections. Make pooled
+  connection IDs and liveness probe counters thread-local on ZTS builds.
+  [4b063899](https://github.com/phpredis/phpredis/commit/4b063899f494c93ce82834faaf5669101d9f7827), [b93f4309](https://github.com/phpredis/phpredis/commit/b93f4309b6fdfd6a1829bde683ec3d00424f787f), [0691a624](https://github.com/phpredis/phpredis/commit/0691a624516a85f5d03dfa1c3d638cf62df13c56)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Stop silently reopening failed sockets and clear buffered pipeline commands and
+  callbacks together when resetting a connection.
+  [63ca7a49](https://github.com/phpredis/phpredis/commit/63ca7a497b00de61a147b0cd40212292f9bbbcb2)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Allow cluster failover to try another replica after a failed `READONLY` reply. Exclude
+  temporary `ASK` targets from `_masters()`, `keys()`, and `reconnect()`. Report reconnect
+  handshake failures as `RedisClusterException`.
+  [ca434a32](https://github.com/phpredis/phpredis/commit/ca434a327659652969319403bab83d4a09ca3ac0), [3d3867fd](https://github.com/phpredis/phpredis/commit/3d3867fd55d6eae7fd1ea24ba127fda35299b3c4), [109ae529](https://github.com/phpredis/phpredis/commit/109ae5291dc31d1f9c1cf101c52756f4455e0625)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Queue `RedisCluster::wait()` and `waitaof()` correctly inside `MULTI` and release the
+  command when the target node is invalid.
+  [654125b3](https://github.com/phpredis/phpredis/commit/654125b3513287e441049928fc02555413b53a62), [eeb16612](https://github.com/phpredis/phpredis/commit/eeb16612535e70fac12cbf4c0cb0c474942f258c)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Prevent integer overflow when `RedisCluster::del()` and `RedisCluster::unlink()` sum
+  deletion counts across cluster nodes.
   [dce0ea0c](https://github.com/phpredis/phpredis/commit/dce0ea0c1f55f53e5addb77ea8973debdbb34e3f)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Hide the `RedisCluster` constructor's connection context in stack traces so TLS
+  passphrases stay private.
+  [7fe76fc2](https://github.com/phpredis/phpredis/commit/7fe76fc20bc8a34c3b9ace99b640c892952bc714)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Prevent a double free when session ID creation fails to acquire a lock. Release session
+  locks on the pool member that acquired them and handle missing or replaced locks
+  correctly.
+  [97982e14](https://github.com/phpredis/phpredis/commit/97982e14ea843e4a7097e2f199f8df40d977b7b4), [99a3d102](https://github.com/phpredis/phpredis/commit/99a3d1029ac5c4dfafb4c6887f35672dcc28f59e), [c47a2ff3](https://github.com/phpredis/phpredis/commit/c47a2ff39ebede1a488fc2d214e31839081925ee), [88eefdea](https://github.com/phpredis/phpredis/commit/88eefdea56787c8feb24cd59ed831f1fb119b5d9)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Preserve session deletion or expiry during lazy timestamp updates. When lock acquisition
+  leaves the session read-only, closing it no longer attempts to recreate a missing key.
+  [1a963c1b](https://github.com/phpredis/phpredis/commit/1a963c1b00ac65224518815d36b7d145c468f4cc), [37fa9a06](https://github.com/phpredis/phpredis/commit/37fa9a06859870f4b2f3b6b5a663385667a86325)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Restore session pool placement for IDs or prefixes containing high-bit bytes. Honor lock
+  retry counts below -1 and report unknown session compression settings correctly.
+  [a4588ed7](https://github.com/phpredis/phpredis/commit/a4588ed74b26a8e389c7609320a192ec43daa33f), [bf972d7c](https://github.com/phpredis/phpredis/commit/bf972d7cac90f0cb20248a96b9a4b29960bc437f), [5d2fb3a9](https://github.com/phpredis/phpredis/commit/5d2fb3a940581a2ca6d6f6aa0b631a264443056f)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Restart a `BLESS SCAN` iterator after an empty pass and honor a by-reference `APPROX`
+  option in `SUNIONCARD`.
+  [838406c5](https://github.com/phpredis/phpredis/commit/838406c5275ca4e35d9a8363d3f1da2e1f7cd174)
+  ([Michael Grunder](https://github.com/michael-grunder))
+
+## Compatibility
+
+- Align `RedisCluster` with `Redis` when `SCAN_PREFIX` is enabled. Pass an explicit `'*'`
+  pattern to limit results to the configured prefix.
+  [9be25ea1](https://github.com/phpredis/phpredis/commit/9be25ea1ccf76780258282aa2f9250bc84b06363)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Restore 6.3.0 argument-count behavior for zero-argument commands and the three-argument
+  limit for `XREAD`. Preserve argument validation order for `Redis::rawCommand()` and the
+  legacy sort methods.
+  [5a14e003](https://github.com/phpredis/phpredis/commit/5a14e0037a5e31521c8f2e658d3b9ff45a0a6c29), [398c99ff](https://github.com/phpredis/phpredis/commit/398c99ffaf80c4b7785ef0b87ae5d43d91305ce7), [e0203f5d](https://github.com/phpredis/phpredis/commit/e0203f5dc2978e689f069b2e82c63fe9b8e1e3df), [882af7d0](https://github.com/phpredis/phpredis/commit/882af7d0c833044b9be0d4834a6460037f3b0660)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Restore 6.3.0 handling of null option arrays for geospatial commands and `XCLAIM`, and
+  string conversion for the `RedisCluster::acl()` subcommand.
+  [7b140146](https://github.com/phpredis/phpredis/commit/7b140146b96f3acb11e5dafabbed58fc6e4530ec), [cc7a1e41](https://github.com/phpredis/phpredis/commit/cc7a1e41bc7e9b2dd7eb8d337585404b786915c6)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Preserve 6.3.0 float formatting in commands and numeric hash field conversion in
+  `HMGET`, `HGETEX`, and `HGETDEL`.
+  [dcc230c0](https://github.com/phpredis/phpredis/commit/dcc230c071dbf0c032cb838c1ab56893a07ee6cd), [64b1906f](https://github.com/phpredis/phpredis/commit/64b1906f42e59ad140172c01d170aedb075c7f3b)
+  ([Michael Grunder](https://github.com/michael-grunder))
+
+## Documentation and tests
+
+- Document upgrade considerations for 6.3.0 users and list the new commands that
+  `RedisArray` can forward.
+  [a5d21793](https://github.com/phpredis/phpredis/commit/a5d2179380a1b49af3e7697b3e9606465b00f0e9), [e1ff9999](https://github.com/phpredis/phpredis/commit/e1ff99994c6d31b8bd389539aa254b86299cea07), [7fe76fc2](https://github.com/phpredis/phpredis/commit/7fe76fc20bc8a34c3b9ace99b640c892952bc714)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Stabilize the cluster failover test and keep the regression tests compatible with PHP
+  7.4, shared JSON builds, and older PHP TLS implementations.
+  [49b4ff70](https://github.com/phpredis/phpredis/commit/49b4ff70a61400b5da934a4e77b996d3f8e6a01c), [039e530c](https://github.com/phpredis/phpredis/commit/039e530c574a638df1707425555570f2bb2c9541), [bce31c3c](https://github.com/phpredis/phpredis/commit/bce31c3c6c923e4b8a398904104c276cd65dc15f)
   ([Michael Grunder](https://github.com/michael-grunder))
 
 # [6.4.0RC2] - 2026-11-30 ([GitHub](https://github.com/phpredis/phpredis/releases/tag/6.4.0RC2), [PECL](https://pecl.php.net/package/redis/6.4.0RC2))

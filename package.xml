@@ -22,9 +22,9 @@ http://pear.php.net/dtd/package-2.0.xsd">
     <email>p.yatsukhnenko@gmail.com</email>
     <active>yes</active>
   </lead>
-  <date>2026-11-30</date>
+  <date>2026-12-07</date>
   <version>
-    <release>6.4.0RC2</release>
+    <release>6.4.0RC3</release>
     <api>6.2.0</api>
   </version>
   <stability>
@@ -45,32 +45,99 @@ http://pear.php.net/dtd/package-2.0.xsd">
     Scott Helme - https://github.com/ScottHelme
     Ty - https://github.com/karock
 
-    --- 6.4.0RC2 ---
+    --- 6.4.0RC3 ---
 
-    https://github.com/phpredis/phpredis/releases/tag/6.4.0RC2
+    https://github.com/phpredis/phpredis/releases/tag/6.4.0RC3
 
-    This release candidate fixes two issues found after 6.4.0RC1 and includes
-    documentation and test improvements.
-    See the 6.4.0RC1 changelog for the full list of changes since 6.3.0:
-    https://pecl.php.net/package/redis/6.4.0RC1
+    Since 6.4.0RC2, this release fixes crashes in pipelines, streams, and
+    session handling. It also prevents unintended writes after serialization
+    errors and restores several 6.3.0 argument and reply conventions.
+
+    For upgrade guidance from 6.3.0, see
+    https://github.com/phpredis/phpredis/blob/6.4.0RC3/CHANGELOG.md#upgrading-from-630-to-640
 
     Fixed:
 
-    * Prevent heap corruption during garbage collection after failed pipelines,
-      transactions, or disconnected hash reads involving HMGET, HGETEX, or
-      HGETDEL [bc6dea1d] (marcing)
-    * Fix premature RedisCluster redirection timeouts on Windows and 32-bit
-      builds by keeping the redirect timer in a long long [9cd5a6dd] (marcing)
+    * Reject invalid or conflicting DELEX comparisons before sending the
+      command, so a bad option cannot turn a conditional delete into an
+      unconditional one. Reject invalid XDELEX and XACKDEL modes. [8c7a7625]
+      (michael-grunder)
+    * Stop sending or queuing writes when serialization throws, including
+      RedisCluster::mset() and msetnx(), which could write empty values.
+      [e958ca9d], [acf76838] (michael-grunder)
+    * Prevent a use-after-free when a pipelined subscription loses its
+      connection. [ddaada0e] (michael-grunder)
+    * Prevent a crash when xGroup() is missing required arguments. Route
+      XGROUP HELP and XINFO HELP correctly in a cluster and return the help
+      lines in immediate and queued calls. [df7e9882], [4ea608d4]
+      (michael-grunder)
+    * Keep the connection in sync after an exception while decoding an array.
+      In cluster replies such as GEOHASH, return false for each missing
+      element and consume the rest of the reply. [19730e5f], [c5c80df5]
+      (michael-grunder)
+    * Parse signed 64-bit integer replies and reject malformed numeric
+      headers. On 32-bit PHP, return out-of-range integers and large GEOSEARCH
+      WITHHASH values as decimal strings. Preserve 64-bit XCLAIM TIME and IDLE
+      arguments. [887dd86a], [3fc53d8e], [4327158b], [adc485f2]
+      (michael-grunder)
+    * Release unused stream contexts when reusing persistent connections. Make
+      pooled connection IDs and liveness probe counters thread-local on ZTS
+      builds. [4b063899], [b93f4309], [0691a624] (michael-grunder)
+    * Stop silently reopening failed sockets and clear buffered pipeline
+      commands and callbacks together when resetting a connection. [63ca7a49]
+      (michael-grunder)
+    * Allow cluster failover to try another replica after a failed READONLY
+      reply. Exclude temporary ASK targets from _masters(), keys(), and
+      reconnect(). Report reconnect handshake failures as
+      RedisClusterException. [ca434a32], [3d3867fd], [109ae529]
+      (michael-grunder)
+    * Queue RedisCluster::wait() and waitaof() correctly inside MULTI and
+      release the command when the target node is invalid. [654125b3],
+      [eeb16612] (michael-grunder)
+    * Prevent integer overflow when RedisCluster::del() and
+      RedisCluster::unlink() sum deletion counts across cluster nodes.
+      [dce0ea0c] (michael-grunder)
+    * Hide the RedisCluster constructor's connection context in stack traces
+      so TLS passphrases stay private. [7fe76fc2] (michael-grunder)
+    * Prevent a double free when session ID creation fails to acquire a lock.
+      Release session locks on the pool member that acquired them and handle
+      missing or replaced locks correctly. [97982e14], [99a3d102], [c47a2ff3],
+      [88eefdea] (michael-grunder)
+    * Preserve session deletion or expiry during lazy timestamp updates. When
+      lock acquisition leaves the session read-only, closing it no longer
+      attempts to recreate a missing key. [1a963c1b], [37fa9a06]
+      (michael-grunder)
+    * Restore session pool placement for IDs or prefixes containing high-bit
+      bytes. Honor lock retry counts below -1 and report unknown session
+      compression settings correctly. [a4588ed7], [bf972d7c], [5d2fb3a9]
+      (michael-grunder)
+    * Restart a BLESS SCAN iterator after an empty pass and honor a
+      by-reference APPROX option in SUNIONCARD. [838406c5] (michael-grunder)
 
-    Documentation:
+    Compatibility:
 
-    * Clarify that a timeout of 0 uses PHP's default_socket_timeout and a read
-      timeout of -1 means no limit [2282187c] (marcing)
+    * Align RedisCluster with Redis when SCAN_PREFIX is enabled. Pass an
+      explicit '*' pattern to limit results to the configured prefix.
+      [9be25ea1] (michael-grunder)
+    * Restore 6.3.0 argument-count behavior for zero-argument commands and the
+      three-argument limit for XREAD. Preserve argument validation order for
+      Redis::rawCommand() and the legacy sort methods. [5a14e003], [398c99ff],
+      [e0203f5d], [882af7d0] (michael-grunder)
+    * Restore 6.3.0 handling of null option arrays for geospatial commands and
+      XCLAIM, and string conversion for the RedisCluster::acl() subcommand.
+      [7b140146], [cc7a1e41] (michael-grunder)
+    * Preserve 6.3.0 float formatting in commands and numeric hash field
+      conversion in HMGET, HGETEX, and HGETDEL. [dcc230c0], [64b1906f]
+      (michael-grunder)
 
-    Tests:
+    Documentation and tests:
 
-    * Rename timing variables to avoid a known PHP register corruption bug
-      under Valgrind on older PHP builds [9c635290] (michael-grunder)
+    * Document upgrade considerations for 6.3.0 users and list the new
+      commands that RedisArray can forward. [a5d21793], [e1ff9999], [7fe76fc2]
+      (michael-grunder)
+    * Stabilize the cluster failover test and keep the regression tests
+      compatible with PHP 7.4, shared JSON builds, and older PHP TLS
+      implementations. [49b4ff70], [039e530c], [bce31c3c] (michael-grunder)
 
 </notes>
   <contents>
@@ -176,6 +243,125 @@ http://pear.php.net/dtd/package-2.0.xsd">
     <configureoption name="with-liblz4" prompt="use system liblz4?" default="yes"/>
   </extsrcrelease>
   <changelog>
+    <release>
+      <stability>
+        <release>beta</release>
+        <api>stable</api>
+      </stability>
+      <version>
+        <release>6.4.0RC3</release>
+        <api>6.2.0</api>
+      </version>
+      <date>2026-12-07</date>
+      <notes>
+
+    --- Sponsors ---
+
+    A-VISION Advisering en Begeleiding B.V. - https://github.com/A-VISION-BV
+    Avtandil Kikabidze - https://github.com/akalongman
+    Boring Observability - https://github.com/boring-o11y
+    Geoffrey Hoffman - https://github.com/phpguru
+    Open LMS - https://github.com/open-lms-open-source
+    Salvatore Sanfilippo - https://github.com/antirez
+    Scott Helme - https://github.com/ScottHelme
+    Ty - https://github.com/karock
+
+    --- 6.4.0RC3 ---
+
+    https://github.com/phpredis/phpredis/releases/tag/6.4.0RC3
+
+    Since 6.4.0RC2, this release fixes crashes in pipelines, streams, and
+    session handling. It also prevents unintended writes after serialization
+    errors and restores several 6.3.0 argument and reply conventions.
+
+    For upgrade guidance from 6.3.0, see
+    https://github.com/phpredis/phpredis/blob/6.4.0RC3/CHANGELOG.md#upgrading-from-630-to-640
+
+    Fixed:
+
+    * Reject invalid or conflicting DELEX comparisons before sending the
+      command, so a bad option cannot turn a conditional delete into an
+      unconditional one. Reject invalid XDELEX and XACKDEL modes. [8c7a7625]
+      (michael-grunder)
+    * Stop sending or queuing writes when serialization throws, including
+      RedisCluster::mset() and msetnx(), which could write empty values.
+      [e958ca9d], [acf76838] (michael-grunder)
+    * Prevent a use-after-free when a pipelined subscription loses its
+      connection. [ddaada0e] (michael-grunder)
+    * Prevent a crash when xGroup() is missing required arguments. Route
+      XGROUP HELP and XINFO HELP correctly in a cluster and return the help
+      lines in immediate and queued calls. [df7e9882], [4ea608d4]
+      (michael-grunder)
+    * Keep the connection in sync after an exception while decoding an array.
+      In cluster replies such as GEOHASH, return false for each missing
+      element and consume the rest of the reply. [19730e5f], [c5c80df5]
+      (michael-grunder)
+    * Parse signed 64-bit integer replies and reject malformed numeric
+      headers. On 32-bit PHP, return out-of-range integers and large GEOSEARCH
+      WITHHASH values as decimal strings. Preserve 64-bit XCLAIM TIME and IDLE
+      arguments. [887dd86a], [3fc53d8e], [4327158b], [adc485f2]
+      (michael-grunder)
+    * Release unused stream contexts when reusing persistent connections. Make
+      pooled connection IDs and liveness probe counters thread-local on ZTS
+      builds. [4b063899], [b93f4309], [0691a624] (michael-grunder)
+    * Stop silently reopening failed sockets and clear buffered pipeline
+      commands and callbacks together when resetting a connection. [63ca7a49]
+      (michael-grunder)
+    * Allow cluster failover to try another replica after a failed READONLY
+      reply. Exclude temporary ASK targets from _masters(), keys(), and
+      reconnect(). Report reconnect handshake failures as
+      RedisClusterException. [ca434a32], [3d3867fd], [109ae529]
+      (michael-grunder)
+    * Queue RedisCluster::wait() and waitaof() correctly inside MULTI and
+      release the command when the target node is invalid. [654125b3],
+      [eeb16612] (michael-grunder)
+    * Prevent integer overflow when RedisCluster::del() and
+      RedisCluster::unlink() sum deletion counts across cluster nodes.
+      [dce0ea0c] (michael-grunder)
+    * Hide the RedisCluster constructor's connection context in stack traces
+      so TLS passphrases stay private. [7fe76fc2] (michael-grunder)
+    * Prevent a double free when session ID creation fails to acquire a lock.
+      Release session locks on the pool member that acquired them and handle
+      missing or replaced locks correctly. [97982e14], [99a3d102], [c47a2ff3],
+      [88eefdea] (michael-grunder)
+    * Preserve session deletion or expiry during lazy timestamp updates. When
+      lock acquisition leaves the session read-only, closing it no longer
+      attempts to recreate a missing key. [1a963c1b], [37fa9a06]
+      (michael-grunder)
+    * Restore session pool placement for IDs or prefixes containing high-bit
+      bytes. Honor lock retry counts below -1 and report unknown session
+      compression settings correctly. [a4588ed7], [bf972d7c], [5d2fb3a9]
+      (michael-grunder)
+    * Restart a BLESS SCAN iterator after an empty pass and honor a
+      by-reference APPROX option in SUNIONCARD. [838406c5] (michael-grunder)
+
+    Compatibility:
+
+    * Align RedisCluster with Redis when SCAN_PREFIX is enabled. Pass an
+      explicit '*' pattern to limit results to the configured prefix.
+      [9be25ea1] (michael-grunder)
+    * Restore 6.3.0 argument-count behavior for zero-argument commands and the
+      three-argument limit for XREAD. Preserve argument validation order for
+      Redis::rawCommand() and the legacy sort methods. [5a14e003], [398c99ff],
+      [e0203f5d], [882af7d0] (michael-grunder)
+    * Restore 6.3.0 handling of null option arrays for geospatial commands and
+      XCLAIM, and string conversion for the RedisCluster::acl() subcommand.
+      [7b140146], [cc7a1e41] (michael-grunder)
+    * Preserve 6.3.0 float formatting in commands and numeric hash field
+      conversion in HMGET, HGETEX, and HGETDEL. [dcc230c0], [64b1906f]
+      (michael-grunder)
+
+    Documentation and tests:
+
+    * Document upgrade considerations for 6.3.0 users and list the new
+      commands that RedisArray can forward. [a5d21793], [e1ff9999], [7fe76fc2]
+      (michael-grunder)
+    * Stabilize the cluster failover test and keep the regression tests
+      compatible with PHP 7.4, shared JSON builds, and older PHP TLS
+      implementations. [49b4ff70], [039e530c], [bce31c3c] (michael-grunder)
+
+</notes>
+    </release>
     <release>
       <stability>
         <release>beta</release>
