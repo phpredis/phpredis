@@ -9,7 +9,7 @@ $opt = getopt('', [
 
 $handler = $opt['handler'] ?? NULL;
 $save_path = $opt['save-path'] ?? NULL;
-$id = $opt['id'] ?? NULL;
+$id = isset($opt['id']) ? rawurldecode($opt['id']) : NULL;
 $locking_enabled = !!($opt['locking-enabled'] ?? false);
 $destroy_previous = !!($opt['destroy-previous'] ?? false);
 $proxy = !!($opt['proxy'] ?? false);
@@ -42,6 +42,11 @@ if (interface_exists('SessionHandlerInterface')) {
         public function close()
         {
             return $this->handler->close();
+        }
+
+        public function create_sid(): string
+        {
+            return $this->handler->create_sid();
         }
 
         public function destroy($session_id)
