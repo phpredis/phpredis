@@ -3457,23 +3457,25 @@ cluster_del_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c, RedisCmdCtx ctx)
     const clusterMultiCtx *mctx = ctx.ptr;
     zval *z_multi = Z_REFVAL(mctx->z_multi);
 
-    // If we get an invalid reply, inform the client
-    if (c->reply_type != TYPE_INT) {
-        if (!redis_sock_is_pipeline(c->flags)) {
-            php_error_docref(0, E_WARNING,
-                "Invalid reply type returned for DEL command");
-            return;
-        }
+    const zend_bool pipeline = redis_sock_is_pipeline(c->flags);
 
-        if (c->reply_type != TYPE_ERR) {
+    if (c->reply_type != TYPE_INT) {
+        if (!pipeline || c->reply_type != TYPE_ERR) {
             php_error_docref(0, E_WARNING,
                 "Invalid reply type returned for DEL command");
             CLUSTER_MARK_DECODE_ERROR(c);
         }
-        ZVAL_FALSE(z_multi);
+        if (pipeline) {
+            ZVAL_FALSE(z_multi);
+        }
     } else if (Z_TYPE_P(z_multi) == IS_LONG) {
-        // Increment by the number of keys deleted
-        Z_LVAL_P(z_multi) += c->reply_len;
+        /* The running total is nonnegative, so this subtraction is safe. */
+        if (c->reply_len < 0 || c->reply_len > ZEND_LONG_MAX - Z_LVAL_P(z_multi)) {
+            php_error_docref(0, E_WARNING,
+                "Invalid integer reply returned for DEL command");
+        } else {
+            Z_LVAL_P(z_multi) += c->reply_len;
+        }
     }
 
     if (mctx->last) {

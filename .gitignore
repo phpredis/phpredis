@@ -11,7 +11,7 @@ modules/
 *.la
 *.lo
 Makefile*
-configure*
+/configure
 ac*.m4
 config.*
 install-sh
