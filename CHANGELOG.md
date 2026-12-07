@@ -91,8 +91,10 @@ the prefix. Collection keys still receive the prefix. This applies to
   `XDELEX` and `XACKDEL` modes.
   [8c7a7625](https://github.com/phpredis/phpredis/commit/8c7a76254c0b48fc6858ff7a38b18112953744cb)
   ([Michael Grunder](https://github.com/michael-grunder))
-- Stop sending or queuing writes when serialization throws, including
-  `RedisCluster::mset()` and `msetnx()`, which could write empty values.
+- Stop sending or queuing writes when serialization throws. `RedisCluster::mset()`
+  and `msetnx()` previously could write empty values. They now stop dispatching
+  batches when serialization fails. Cross-slot calls can still partially apply
+  if an earlier batch was already sent.
   [e958ca9d](https://github.com/phpredis/phpredis/commit/e958ca9dd357b6212b92339a5dbd56c96c479b88), [acf76838](https://github.com/phpredis/phpredis/commit/acf7683842454796766a65b31d434b0091bdc50b)
   ([Michael Grunder](https://github.com/michael-grunder))
 - Prevent a use-after-free when a pipelined subscription loses its connection.
