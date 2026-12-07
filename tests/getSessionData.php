@@ -8,7 +8,7 @@ $opt = getopt('', ['handler:', 'save-path:', 'id:', 'lifetime:']);
 
 $handler = $opt['handler'] ?? NULL;
 $save_path = $opt['save-path'] ?? NULL;
-$id = $opt['id'] ?? NULL;
+$id = isset($opt['id']) ? rawurldecode($opt['id']) : NULL;
 $lifetime = $opt['lifetime'] ?? NULL;
 
 if ( ! $handler) {
