@@ -172,6 +172,42 @@ class Redis_Cluster_Test extends Redis_Test {
         $client->close();
     }
 
+    /* discard() and exec() end the watch on a node that has no command queued */
+    public function testTransactionEndsWatches() {
+        $class = $this->getRedisClusterClass();
+        $client = new $class(NULL, self::$seeds, 5, 5, false, $this->getAuth());
+
+        /* Two keys on different primaries */
+        $keys = [];
+        for ($i = 0; count($keys) < 2 && $i < 1000; $i++) {
+            $key = "discard-watch:$i";
+            $keys[$client->rawCommand($key, 'CLUSTER', 'MYID')] = $key;
+        }
+        if (count($keys) < 2) {
+            $client->close();
+            $this->markTestSkipped();
+        }
+        list($watched, $queued) = array_values($keys);
+
+        $id = $client->rawCommand($watched, 'CLIENT', 'ID');
+        foreach (['discard' => true, 'exec' => [true]] as $end => $result) {
+            $client->del($watched, $queued);
+            $this->assertTrue($client->watch($watched));
+            $client->multi()->set($queued, 'queued');
+            $this->assertEquals($result, $client->$end());
+
+            /* Another connection writes the key that was watched */
+            $this->assertTrue($this->redis->set($watched, 'changed'));
+
+            $this->assertEquals([true], $client->multi()->set($watched, 'next')->exec());
+            $this->assertEquals('next', $client->get($watched));
+            $this->assertEquals($id, $client->rawCommand($watched, 'CLIENT', 'ID'));
+        }
+
+        $client->del($watched, $queued);
+        $client->close();
+    }
+
     /* A connection lost inside MULTI fails exec(), and discard() has nobody to
      * tell.  The command after either connects again at once. */
     public function testCommandAfterLostTransaction() {

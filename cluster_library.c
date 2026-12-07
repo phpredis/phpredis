@@ -1667,6 +1667,24 @@ static int cluster_update_slot(redisCluster *c) {
     return SUCCESS;
 }
 
+/* End the watch on every node that is watching outside of MULTI.  EXEC and
+ * DISCARD go only to the nodes that have a command queued, so a node that
+ * was only watched is sent UNWATCH.  If that fails the watch goes with the
+ * connection. */
+PHP_REDIS_API void cluster_end_watches(redisCluster *c) {
+    const redisClusterNode *node;
+
+    ZEND_HASH_FOREACH_PTR(c->nodes, node) {
+        if (node == NULL || !node->sock->watching || node->sock->mode == MULTI)
+            continue;
+
+        if (cluster_send_direct(node->sock, ZEND_STRL(RESP_UNWATCH_CMD), TYPE_LINE) < 0)
+            redis_sock_disconnect(node->sock, 1, 1);
+
+        node->sock->watching = 0;
+    } ZEND_HASH_FOREACH_END();
+}
+
 /* Abort any transaction in process, by sending DISCARD to any nodes that
  * have active transactions in progress.  If we can't send DISCARD, we need
  * to disconnect as it would leave us in an undefined state. */
@@ -1685,6 +1703,8 @@ PHP_REDIS_API int cluster_abort_exec(redisCluster *c) {
         }
         fi = fi->next;
     }
+
+    cluster_end_watches(c);
 
     /* Update our overall cluster state */
     c->flags->mode = ATOMIC;

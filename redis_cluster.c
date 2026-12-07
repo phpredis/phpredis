@@ -2372,6 +2372,9 @@ PHP_METHOD(RedisCluster, exec) {
     // MULTI multi-bulk response handler
     cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
 
+    /* EXEC ended the watches of the nodes it was sent to: end the others */
+    cluster_end_watches(c);
+
     // Free our callback queue, any enqueued distributed command context items
     // and reset our MULTI state.
     cluster_free_queue(c);
