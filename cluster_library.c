@@ -778,7 +778,10 @@ static int cluster_map_slots(redisCluster *c, const clusterReply *r) {
     const char *host;
     char key[1024];
 
+    /* This frees every node, so drop slot pointers too.  Slots the new
+     * reply doesn't cover must read as unmapped rather than dangle. */
     zend_hash_clean(c->nodes);
+    memset(c->master, 0, sizeof(c->master));
 
     for (i = 0; i < r->elements; i++) {
         // Inner response
@@ -1213,15 +1216,13 @@ PHP_REDIS_API int cluster_map_keyspace(redisCluster *c) {
             mapped = !cluster_map_slots(c, slots);
             // Bin anything mapped, if we failed somewhere
             if (!mapped) {
-                memset(c->master, 0, sizeof(redisClusterNode*)*REDIS_CLUSTER_SLOTS);
+                memset(c->master, 0, sizeof(c->master));
             }
+            cluster_free_reply(slots, 1);
         }
         redis_sock_disconnect(seed, 0, 1);
         if (mapped) break;
     } ZEND_HASH_FOREACH_END();
-
-    // Clean up slots reply if we got one
-    if (slots) cluster_free_reply(slots, 1);
 
     // Throw an exception if we couldn't map
     if (!mapped) {
@@ -1656,6 +1657,8 @@ static int cluster_update_slot(redisCluster *c) {
         if (!node) {
             node = cluster_node_create(c, c->redir_host, c->redir_host_len,
                 c->redir_port, c->redir_slot, 0);
+            klen = snprintf(key, sizeof(key), "%s:%d", c->redir_host, c->redir_port);
+            zend_hash_str_update_ptr(c->nodes, key, klen, node);
         }
 
         /* Map the slot to this node */
@@ -1828,7 +1831,8 @@ PHP_REDIS_API short cluster_send_command(redisCluster *c, short slot, const char
                if (FAILURE == cluster_update_slot(c)) {
                    return -1;
                }
-               c->cmd_sock = cluster_slot_master_sock(c, slot);
+               /* A failover remap can leave this slot unmapped */
+               c->cmd_sock = cluster_slot(c, slot) ? cluster_slot_master_sock(c, slot) : NULL;
                /* Verify slot is valid after update */
                if (!c->cmd_sock) {
                    CLUSTER_THROW_EXCEPTION("Socket for slot is NULL after MOVED redirection", 0);
