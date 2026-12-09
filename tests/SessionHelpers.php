@@ -12,6 +12,9 @@ class PhpSpawner {
         $extensions = array_filter(
             ['igbinary', 'msgpack', 'json', 'redis'],
             function ($module) use ($modules) {
+                if (($module === 'igbinary' || $module === 'msgpack') && !extension_loaded($module))
+                    return false;
+
                 return strpos($modules, $module) === false;
             }
         );
