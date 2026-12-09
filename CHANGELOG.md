@@ -5,6 +5,14 @@ All changes to phpredis will be documented in this file.
 We're basing this format on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and PhpRedis adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+# [6.4.0] - Unreleased
+
+## Fixed
+
+- Fix session tests on builds without igbinary or msgpack. The test runner now
+  loads those serializers in child PHP processes only when the parent has them loaded.
+  [#3075](https://github.com/phpredis/phpredis/issues/3075)
+
 # [6.4.0RC3] - 2026-12-07 ([GitHub](https://github.com/phpredis/phpredis/releases/tag/6.4.0RC3), [PECL](https://pecl.php.net/package/redis/6.4.0RC3))
 
 Since 6.4.0RC2, this release fixes crashes in pipelines, streams, and session handling. It also prevents unintended writes after serialization errors and restores several 6.3.0 argument and reply conventions.
