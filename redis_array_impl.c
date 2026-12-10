@@ -745,7 +745,7 @@ ra_is_write_cmd(RedisArray *ra, const char *cmd, int cmd_len) {
 
 /* run TYPE to find the type */
 static zend_bool
-ra_get_key_type(zval *z_redis, const char *key, int key_len, zval *z_from, long *res) {
+ra_get_key_type(zval *z_redis, const char *key, int key_len, zval *z_from, zend_long *res) {
 
     int i = 0;
     zval z_fun, z_ret, z_arg, *z_data;
@@ -836,7 +836,7 @@ ra_del_key(const char *key, int key_len, zval *z_from) {
 }
 
 static zend_bool
-ra_expire_key(const char *key, int key_len, zval *z_to, long ttl) {
+ra_expire_key(const char *key, int key_len, zval *z_to, zend_long ttl) {
 
     zval z_fun_expire, z_ret, z_args[2];
 
@@ -856,7 +856,7 @@ ra_expire_key(const char *key, int key_len, zval *z_to, long ttl) {
 }
 
 static zend_bool
-ra_move_zset(const char *key, int key_len, zval *z_from, zval *z_to, long ttl) {
+ra_move_zset(const char *key, int key_len, zval *z_from, zval *z_to, zend_long ttl) {
 
     zval z_fun_zrange, z_fun_zadd, z_ret, z_ret_dest, z_args[4], *z_zadd_args, *z_score_p;
     int i, count;
@@ -901,7 +901,7 @@ ra_move_zset(const char *key, int key_len, zval *z_from, zval *z_to, long ttl) {
         if (zkey) {
             ZVAL_STRINGL(&z_zadd_args[i+1], ZSTR_VAL(zkey), ZSTR_LEN(zkey));
         } else {
-            ZVAL_LONG(&z_zadd_args[i+1], (long)idx);
+            ZVAL_LONG(&z_zadd_args[i+1], (zend_long)idx);
         }
         i += 2;
     } ZEND_HASH_FOREACH_END();
@@ -928,7 +928,7 @@ ra_move_zset(const char *key, int key_len, zval *z_from, zval *z_to, long ttl) {
 }
 
 static zend_bool
-ra_move_string(const char *key, int key_len, zval *z_from, zval *z_to, long ttl) {
+ra_move_string(const char *key, int key_len, zval *z_from, zval *z_to, zend_long ttl) {
 
     zval z_fun_get, z_fun_set, z_ret, z_args[3];
 
@@ -970,7 +970,7 @@ ra_move_string(const char *key, int key_len, zval *z_from, zval *z_to, long ttl)
 }
 
 static zend_bool
-ra_move_hash(const char *key, int key_len, zval *z_from, zval *z_to, long ttl) {
+ra_move_hash(const char *key, int key_len, zval *z_from, zval *z_to, zend_long ttl) {
     zval z_fun_hgetall, z_fun_hmset, z_ret_dest, z_args[2];
 
     /* run HGETALL on source */
@@ -1005,7 +1005,7 @@ ra_move_hash(const char *key, int key_len, zval *z_from, zval *z_to, long ttl) {
 static zend_bool
 ra_move_collection(const char *key, int key_len, zval *z_from, zval *z_to,
         int list_count, const char **cmd_list,
-        int add_count, const char **cmd_add, long ttl) {
+        int add_count, const char **cmd_add, zend_long ttl) {
 
     zval z_fun_retrieve, z_fun_sadd, z_ret, *z_retrieve_args, *z_sadd_args, *z_data_p;
     int count, i;
@@ -1074,7 +1074,7 @@ ra_move_collection(const char *key, int key_len, zval *z_from, zval *z_to,
 }
 
 static zend_bool
-ra_move_set(const char *key, int key_len, zval *z_from, zval *z_to, long ttl) {
+ra_move_set(const char *key, int key_len, zval *z_from, zval *z_to, zend_long ttl) {
 
     const char *cmd_list[] = {"SMEMBERS"};
     const char *cmd_add[] = {"SADD"};
@@ -1082,7 +1082,7 @@ ra_move_set(const char *key, int key_len, zval *z_from, zval *z_to, long ttl) {
 }
 
 static zend_bool
-ra_move_list(const char *key, int key_len, zval *z_from, zval *z_to, long ttl) {
+ra_move_list(const char *key, int key_len, zval *z_from, zval *z_to, zend_long ttl) {
 
     const char *cmd_list[] = {"LRANGE", "0", "-1"};
     const char *cmd_add[] = {"RPUSH"};
@@ -1092,7 +1092,7 @@ ra_move_list(const char *key, int key_len, zval *z_from, zval *z_to, long ttl) {
 void
 ra_move_key(const char *key, int key_len, zval *z_from, zval *z_to) {
 
-    long res[2] = {0}, type, ttl;
+    zend_long res[2] = {0}, type, ttl;
     zend_bool success = 0;
     if (ra_get_key_type(z_from, key, key_len, z_from, res)) {
         type = res[0];

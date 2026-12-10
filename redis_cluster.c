@@ -528,7 +528,7 @@ static int get_key_val_ht(const redisCluster *c, HashTable *ht, HashPosition *pt
             kv->key = ZSTR_VAL(zkey);
             break;
         case HASH_KEY_IS_LONG:
-            kv->key_len = snprintf(kv->kbuf,sizeof(kv->kbuf),"%ld",(long)idx);
+            kv->key_len = snprintf(kv->kbuf,sizeof(kv->kbuf),ZEND_LONG_FMT,(zend_long)idx);
             kv->key     = kv->kbuf;
             break;
         default:

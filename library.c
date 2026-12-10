@@ -1492,7 +1492,7 @@ redis_read_lpos_response(zval *zdst, RedisSock *redis_sock, char reply_type,
                 zval_ptr_dtor_nogc(zdst);
                 return FAILURE;
             }
-            add_next_index_long(zdst, atol(inbuf + 1));
+            add_next_index_long(zdst, atoll(inbuf + 1));
         }
     } else {
         ZEND_UNREACHABLE();
