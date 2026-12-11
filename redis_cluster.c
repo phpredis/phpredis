@@ -1219,6 +1219,46 @@ PHP_METHOD(RedisCluster, saddarray) {
 }
 /* }}} */
 
+PHP_METHOD(RedisCluster, saddex) {
+    CLUSTER_PROCESS_KW_CMD("SADDEX", redis_saddex_cmd, cluster_long_resp, 0);
+}
+
+PHP_METHOD(RedisCluster, sexpire) {
+    CLUSTER_PROCESS_KW_CMD("SEXPIRE", redis_sexpire_cmd, cluster_variant_resp, 0);
+}
+
+PHP_METHOD(RedisCluster, spexpire) {
+    CLUSTER_PROCESS_KW_CMD("SPEXPIRE", redis_sexpire_cmd, cluster_variant_resp, 0);
+}
+
+PHP_METHOD(RedisCluster, sexpireat) {
+    CLUSTER_PROCESS_KW_CMD("SEXPIREAT", redis_sexpire_cmd, cluster_variant_resp, 0);
+}
+
+PHP_METHOD(RedisCluster, spexpireat) {
+    CLUSTER_PROCESS_KW_CMD("SPEXPIREAT", redis_sexpire_cmd, cluster_variant_resp, 0);
+}
+
+PHP_METHOD(RedisCluster, sttl) {
+    CLUSTER_PROCESS_KW_CMD("STTL", redis_sttl_cmd, cluster_variant_resp, 1);
+}
+
+PHP_METHOD(RedisCluster, spttl) {
+    CLUSTER_PROCESS_KW_CMD("SPTTL", redis_sttl_cmd, cluster_variant_resp, 1);
+}
+
+PHP_METHOD(RedisCluster, sexpiretime) {
+    CLUSTER_PROCESS_KW_CMD("SEXPIRETIME", redis_sttl_cmd, cluster_variant_resp, 1);
+}
+
+PHP_METHOD(RedisCluster, spexpiretime) {
+    CLUSTER_PROCESS_KW_CMD("SPEXPIRETIME", redis_sttl_cmd, cluster_variant_resp, 1);
+}
+
+PHP_METHOD(RedisCluster, spersist) {
+    CLUSTER_PROCESS_KW_CMD("SPERSIST", redis_sttl_cmd, cluster_variant_resp, 0);
+}
+
 /* {{{ proto long RedisCluster::srem(string key, string val1 [, ...]) */
 PHP_METHOD(RedisCluster, srem) {
     CLUSTER_PROCESS_KW_CMD("SREM", redis_key_varval_cmd, cluster_long_resp, 0);

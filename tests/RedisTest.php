@@ -2301,6 +2301,226 @@ class Redis_Test extends TestSuite {
         $this->assertTrue($this->redis->sismember('set', 'val2'));
     }
 
+    private function requireSetMemberExpiration(): void {
+        /* Dragonfly also advertises SADDEX, but uses a different wire format. */
+        if ( ! $this->haveCommand('SEXPIRE') || ! $this->haveCommand('SADDEX'))
+            $this->markTestSkipped('Set member expiration requires Redis 8.12');
+    }
+
+    public function testSetMemberExpiration(): void {
+        $this->requireSetMemberExpiration();
+
+        $key = 'set:member-expiration';
+        $this->redis->del($key);
+        $this->assertEquals([-2, -2], $this->redis->sttl($key, ['a', 'b']));
+        $this->assertEquals(2, $this->redis->sAdd($key, 'a', 'b'));
+
+        $this->assertEquals([1, -2], $this->redis->sexpire($key, 60, ['b', 'missing'], 'NX'));
+        $this->assertEquals([1, 0], $this->redis->sexpire($key, 60, ['b', 'a'], 'XX'));
+        $ttls = $this->redis->sttl($key, ['a', 'missing', 'b']);
+        $this->assertIsArray($ttls, 3);
+        $this->assertTrue($ttls[0] === -1 && $ttls[1] === -2);
+        $this->assertBetween($ttls[2], 1, 60);
+
+        $this->assertEquals([1], $this->redis->spexpire($key, 120000, ['b'], 'GT'));
+        $ttl = $this->redis->spttl($key, ['b'])[0];
+        $this->assertBetween($ttl, 60001, 120000);
+
+        $expiresAt = time() + 180;
+        $this->assertEquals([1], $this->redis->sexpireat($key, $expiresAt, ['b']));
+        $this->assertEquals([$expiresAt, -1, -2], $this->redis->sexpiretime($key, ['b', 'a', 'missing']));
+        if (PHP_INT_SIZE >= 8) {
+            $expiresAtMs = ($expiresAt - 30) * 1000 + 321;
+            $this->assertEquals([1], $this->redis->spexpireat($key, $expiresAtMs, ['b'], 'LT'));
+            $this->assertEquals([$expiresAtMs, -2], $this->redis->spexpiretime($key, ['b', 'missing']));
+        }
+
+        $this->assertEquals([-1, 1, -2], $this->redis->spersist($key, ['a', 'b', 'missing']));
+        $this->assertEquals([-1], $this->redis->sttl($key, ['b']));
+        $this->assertEquals([2], $this->redis->sexpire($key, 0, ['a']));
+        $this->assertEquals(['b'], $this->redis->smembers($key));
+        $this->assertEquals([2], $this->redis->sexpireat($key, 1, ['b']));
+        $this->assertKeyMissing($key);
+    }
+
+    public function testSetMemberExpirationConditions(): void {
+        $this->requireSetMemberExpiration();
+
+        $key = 'set:expiration-conditions';
+        $earlier = time() + 120;
+        $later = $earlier + 60;
+        $this->redis->del($key);
+        try {
+            $this->assertEquals(2, $this->redis->sAdd($key, 'expiring', 'persistent'));
+            $this->assertEquals([1], $this->redis->sexpireat($key, $later, ['expiring']));
+            $this->assertEquals([0, 0], $this->redis->sexpireat($key, $earlier, ['expiring', 'persistent'], 'GT'));
+            $this->assertEquals([$later, -1], $this->redis->sexpiretime($key, ['expiring', 'persistent']));
+
+            $members = ['expiring', 'missing', 'persistent'];
+            $this->assertEquals([0, -2, 1], $this->redis->sexpireat($key, $earlier, $members, 'NX'));
+            $this->assertEquals([0, -2, 0], $this->redis->sexpireat($key, $later + 60, $members, 'LT'));
+            $this->assertEquals([$later, -2, $earlier], $this->redis->sexpiretime($key, $members));
+        } finally {
+            $this->redis->del($key);
+        }
+    }
+
+    public function testSAddEx(): void {
+        $this->requireSetMemberExpiration();
+
+        $key = 'set:saddex';
+        $expiresAt = time() + 120;
+        $this->redis->del($key);
+        $this->assertEquals(0, $this->redis->saddex($key, ['a'], ['MXX', 'EX' => 60]));
+        $this->assertEquals(0, $this->redis->saddex($key, ['a'], ['EXAT' => 1]));
+        $this->assertKeyMissing($key);
+        $this->assertEquals(1, $this->redis->saddex($key, ['a'], ['mnx', 'exat' => $expiresAt]));
+        foreach (['MNX', 'MXX'] as $mode) {
+            $this->assertEquals(0, $this->redis->saddex($key, ['a', 'missing'], [$mode, 'EX' => 60]));
+            $this->assertEquals(['a'], $this->redis->smembers($key));
+            $this->assertEquals([$expiresAt], $this->redis->sexpiretime($key, ['a']));
+        }
+
+        $this->assertEquals(1, $this->redis->saddex($key, ['a', 'b'], ['KEEPTTL']));
+        $this->assertEquals([$expiresAt, -1], $this->redis->sexpiretime($key, ['a', 'b']));
+        $this->assertEquals(1, $this->redis->saddex($key, ['a']));
+        $this->assertEquals(0, $this->redis->saddex($key, ['a']));
+        $this->assertEquals([-1], $this->redis->sttl($key, ['a']));
+
+        $this->assertEquals(1, $this->redis->saddex($key, ['a', 'b'], ['MXX', 'PX' => 60000]));
+        $ttls = $this->redis->spttl($key, ['a', 'b']);
+        $this->assertIsArray($ttls, 2);
+        $this->assertIsInt($ttls[0]);
+        $this->assertBetween($ttls[0], 1, 60000);
+        $this->assertEquals($ttls[0], $ttls[1]);
+        $this->assertEquals(1, $this->redis->saddex($key, ['a'], ['PX' => 0]));
+        $this->assertEquals(['b'], $this->redis->smembers($key));
+        if (PHP_INT_SIZE >= 8) {
+            $expiresAtMs = $expiresAt * 1000 + 123;
+            $this->assertEquals(1, $this->redis->saddex($key, ['b'], ['PXAT' => $expiresAtMs]));
+            $this->assertEquals([$expiresAtMs], $this->redis->spexpiretime($key, ['b']));
+        }
+        $this->assertEquals(1, $this->redis->saddex($key, ['b', 'missing'], ['EXAT' => 1]));
+        $this->assertKeyMissing($key);
+    }
+
+    public function testSetMemberExpirationPacking(): void {
+        $this->requireSetMemberExpiration();
+
+        $key = uniqid('set:expiration:', true);
+        $member = "member\0binary";
+        $this->redis->setOption(Redis::OPT_PREFIX, 'prefixed:');
+        try {
+            $this->assertEquals(1, $this->redis->saddex($key, [$member]));
+            $this->assertTrue($this->redis->sismember($key, $member));
+            $this->assertEquals([1], $this->redis->spexpire($key, 60000, [$member]));
+
+            $this->redis->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_PHP);
+            $value = ['member' => 42];
+            $this->assertEquals(1, $this->redis->sAdd($key, $value));
+            $this->assertEquals([1], $this->redis->sexpire($key, 60, [$value]));
+            $this->assertEquals([1], $this->redis->spersist($key, [$value]));
+            $this->assertEquals([-1], $this->redis->sttl($key, [$value]));
+
+            $transaction = $this->redis->multi();
+            $transaction->saddex($key, [['member' => 43]])
+                        ->sexpire($key, 0, [$value])
+                        ->sttl($key, [['member' => 43], $value]);
+            $this->assertEquals([1, [2], [-1, -2]], $transaction->exec());
+
+            $this->redis->setOption(Redis::OPT_PREFIX, '');
+            $this->assertKeyMissing($key);
+            $this->assertKeyExists("prefixed:$key");
+        } finally {
+            $this->redis->setOption(Redis::OPT_PREFIX, '');
+            $this->redis->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_NONE);
+            $this->redis->del("prefixed:$key");
+        }
+    }
+
+    public function testSetMemberExpirationInvalidArguments(): void {
+        $this->requireSetMemberExpiration();
+
+        $key = 'set:expiration-invalid-arguments';
+        $expiresAt = time() + 120;
+        $this->redis->del($key);
+        $this->assertEquals(1, $this->redis->saddex($key, ['a'], ['EXAT' => $expiresAt]));
+
+        $this->assertFalse(@$this->redis->saddex($key, []));
+        $this->assertFalse(@$this->redis->sexpire($key, 60, []));
+        $this->assertFalse(@$this->redis->sttl($key, []));
+        foreach ([['EX' => null], ['EX' => -1], ['EX' => 0, 'KEEPTTL'], ['MNX', 'MXX']] as $options) {
+            $this->assertFalse(@$this->redis->saddex($key, ['a', 'missing'], $options));
+        }
+        $this->assertEquals([$expiresAt, -2], $this->redis->sexpiretime($key, ['a', 'missing']));
+        $this->redis->del($key);
+    }
+
+    public function testSetMemberExpirationWrongType(): void {
+        $this->requireSetMemberExpiration();
+
+        $key = 'set:expiration-wrong-type';
+        $this->redis->set($key, 'string value');
+        try {
+            foreach ([
+                'saddex' => [$key, ['a']],
+                'sexpire' => [$key, 60, ['a']],
+                'sttl' => [$key, ['a']],
+                'spersist' => [$key, ['a']],
+            ] as $method => $args) {
+                $this->redis->clearLastError();
+                $this->assertFalse($this->redis->$method(...$args));
+                $this->assertStringContains('WRONGTYPE', $this->redis->getLastError());
+            }
+            $this->assertEquals('string value', $this->redis->get($key));
+        } finally {
+            $this->redis->clearLastError();
+            $this->redis->del($key);
+        }
+    }
+
+    public function testSetMemberExpirationPipeline(): void {
+        if ( ! $this->havePipeline())
+            $this->markTestSkipped('Requires pipelining');
+
+        $this->requireSetMemberExpiration();
+
+        $key = 'set:expiration-pipeline';
+        $this->redis->del($key);
+        try {
+            $replies = $this->redis->pipeline()
+                ->saddex($key, ['a', 'b'])
+                ->sexpire($key, 0, ['b', 'missing'])
+                ->saddex($key, ['a', 'b'], ['MXX', 'EX' => 60])
+                ->sttl($key, ['b', 'a'])
+                ->exists($key)
+                ->exec();
+            $this->assertEquals([1, [2, -2], 0, [-2, -1], 1], $replies);
+            $this->assertEquals(['a'], $this->redis->smembers($key));
+        } finally {
+            $this->redis->del($key);
+        }
+    }
+
+    public function testSetMemberExpirationSerializationFailure(): void {
+        $this->requireSetMemberExpiration();
+
+        $key = 'set:expiration-serialization-failure';
+        $this->redis->del($key);
+        $this->redis->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_PHP);
+        $member = static function () {};
+
+        try {
+            $this->assertEquals(1, $this->redis->saddex($key, ['a']));
+            $this->assertThrowsMatch($member, fn ($member) => $this->redis->sexpire($key, 0, ['a', $member]),
+                                     '/Serialization of .*Closure.* is not allowed/');
+            $this->assertEquals(['a'], $this->redis->smembers($key));
+        } finally {
+            $this->redis->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_NONE);
+            $this->redis->del($key);
+        }
+    }
+
     public function testSCard() {
         $this->redis->del('set');
         $this->assertEquals(1, $this->redis->sAdd('set', 'val'));
