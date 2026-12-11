@@ -563,7 +563,7 @@ static int get_key_val_ht(const redisCluster *c, HashTable *ht, HashPosition *pt
 static zend_string *get_key_ht(const redisCluster *c, HashTable *ht, HashPosition *ptr,
                                short *slot)
 {
-    zend_string *key, *tmp, *prefixed;
+    zend_string *prefixed;
     zval *z_key;
 
     if ((z_key = zend_hash_get_current_data_ex(ht, ptr)) == NULL) {
@@ -572,34 +572,46 @@ static zend_string *get_key_ht(const redisCluster *c, HashTable *ht, HashPositio
         return NULL;
     }
 
-    key = zval_get_tmp_string(z_key, &tmp);
-    if (EG(exception)) {
-        zend_tmp_string_release(tmp);
-        return NULL;
-    }
-
-    prefixed = redis_key_prefix_zstr(c->flags, key);
-    zend_tmp_string_release(tmp);
+    prefixed = redis_key_prefix_zstr(c->flags, Z_STR_P(z_key));
     *slot = cluster_hash_key_zstr(prefixed);
     return prefixed;
 }
 
-/* Turn variable arguments into a HashTable for processing */
+/* Own converted keys before any slot batch is sent or queued. */
 static HashTable *method_args_to_ht(zval *z_args, int argc) {
-    HashTable *ht_ret;
+    HashTable *ht_ret, *ht_src = NULL;
+    zval *z_arg, z_key;
     int i;
+
+    if (argc == 1 && Z_TYPE(z_args[0]) == IS_ARRAY) {
+        ht_src = Z_ARRVAL(z_args[0]);
+        argc = zend_hash_num_elements(ht_src);
+    }
 
     /* Allocate our hash table */
     ALLOC_HASHTABLE(ht_ret);
-    zend_hash_init(ht_ret, argc, NULL, NULL, 0);
+    zend_hash_init(ht_ret, argc, NULL, ZVAL_PTR_DTOR, 0);
 
-    /* Populate our return hash table with our arguments */
-    for (i = 0; i < argc; i++) {
-        zend_hash_next_index_insert(ht_ret, &z_args[i]);
+    if (ht_src) {
+        ZEND_HASH_FOREACH_VAL(ht_src, z_arg) {
+            ZVAL_STR(&z_key, zval_get_string(z_arg));
+            zend_hash_next_index_insert(ht_ret, &z_key);
+            if (UNEXPECTED(EG(exception))) goto failure;
+        } ZEND_HASH_FOREACH_END();
+    } else {
+        for (i = 0; i < argc; i++) {
+            ZVAL_STR(&z_key, zval_get_string(&z_args[i]));
+            zend_hash_next_index_insert(ht_ret, &z_key);
+            if (UNEXPECTED(EG(exception))) goto failure;
+        }
     }
 
-    /* Return our hash table */
     return ht_ret;
+
+failure:
+    zend_hash_destroy(ht_ret);
+    FREE_HASHTABLE(ht_ret);
+    return NULL;
 }
 
 /* Convenience handler for commands that take multiple keys such as
@@ -613,7 +625,7 @@ static int cluster_mkey_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
     zval *z_args;
     HashTable *ht_arr;
     HashPosition ptr;
-    int i = 1, argc = ZEND_NUM_ARGS(), ht_free = 0;
+    int i = 1, argc = ZEND_NUM_ARGS();
     short slot, key_slot;
 
     /* If we don't have any arguments we're invalid */
@@ -626,17 +638,14 @@ static int cluster_mkey_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
         return -1;
     }
 
-    /* Determine if we're working with a single array or variadic args */
-    if (argc == 1 && Z_TYPE(z_args[0]) == IS_ARRAY) {
-        ht_arr = Z_ARRVAL(z_args[0]);
-        argc = zend_hash_num_elements(ht_arr);
-        if (!argc) {
-            efree(z_args);
-            return -1;
-        }
-    } else {
-        ht_arr = method_args_to_ht(z_args, argc);
-        ht_free = 1;
+    ht_arr = method_args_to_ht(z_args, argc);
+    efree(z_args);
+    if (ht_arr == NULL) return -1;
+
+    if ((argc = zend_hash_num_elements(ht_arr)) == 0) {
+        zend_hash_destroy(ht_arr);
+        FREE_HASHTABLE(ht_arr);
+        return -1;
     }
 
     /* MGET is readonly, DEL is not */
@@ -650,11 +659,8 @@ static int cluster_mkey_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
     zend_hash_internal_pointer_reset_ex(ht_arr, &ptr);
     if ((key = get_key_ht(c, ht_arr, &ptr, &slot)) == NULL) {
         cluster_multi_free(&mc);
-        if (ht_free) {
-            zend_hash_destroy(ht_arr);
-            efree(ht_arr);
-        }
-        efree(z_args);
+        zend_hash_destroy(ht_arr);
+        FREE_HASHTABLE(ht_arr);
         return -1;
     }
 
@@ -669,11 +675,8 @@ static int cluster_mkey_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
     while (zend_hash_has_more_elements_ex(ht_arr, &ptr) ==SUCCESS) {
         if ((key = get_key_ht(c, ht_arr, &ptr, &key_slot)) == NULL) {
             cluster_multi_free(&mc);
-            if (ht_free) {
-                zend_hash_destroy(ht_arr);
-                efree(ht_arr);
-            }
-            efree(z_args);
+            zend_hash_destroy(ht_arr);
+            FREE_HASHTABLE(ht_arr);
             return -1;
         }
 
@@ -685,11 +688,8 @@ static int cluster_mkey_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
             {
                 zend_string_release(key);
                 cluster_multi_free(&mc);
-                if (ht_free) {
-                    zend_hash_destroy(ht_arr);
-                    efree(ht_arr);
-                }
-                efree(z_args);
+                zend_hash_destroy(ht_arr);
+                FREE_HASHTABLE(ht_arr);
                 return -1;
             }
         }
@@ -704,7 +704,6 @@ static int cluster_mkey_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
 
         zend_hash_move_forward_ex(ht_arr, &ptr);
     }
-    efree(z_args);
 
     // If we've got straggler(s) process them
     if (mc.argc > 0) {
@@ -712,10 +711,8 @@ static int cluster_mkey_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
                                 &mc, z_ret, 1, cb) < 0)
         {
             cluster_multi_free(&mc);
-            if (ht_free) {
-                zend_hash_destroy(ht_arr);
-                efree(ht_arr);
-            }
+            zend_hash_destroy(ht_arr);
+            FREE_HASHTABLE(ht_arr);
             return -1;
         }
     }
@@ -723,11 +720,8 @@ static int cluster_mkey_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
     // Free our command
     cluster_multi_free(&mc);
 
-    /* Clean up our hash table if we constructed it from variadic args */
-    if (ht_free) {
-        zend_hash_destroy(ht_arr);
-        efree(ht_arr);
-    }
+    zend_hash_destroy(ht_arr);
+    FREE_HASHTABLE(ht_arr);
 
     /* Return our object if we're in MULTI mode */
     if (!cluster_is_atomic(c))
