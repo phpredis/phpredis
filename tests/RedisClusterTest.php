@@ -762,6 +762,31 @@ class Redis_Cluster_Test extends Redis_Test {
         $this->assertArrayKeyEquals($result, 2, true);
     }
 
+    public function testDirectedMultiReturnsClient() {
+        $key = __METHOD__;
+        $withAcl = $this->minVersionCheck('6.0');
+
+        $this->assertEquals($this->redis, $this->redis->multi());
+        $this->assertEquals($this->redis, $this->redis->info($key));
+        $this->assertEquals($this->redis, $this->redis->echo($key, 'hello'));
+        $this->assertEquals($this->redis, $this->redis->client($key, 'list'));
+        $this->assertEquals($this->redis, $this->redis->rawCommand($key, 'ECHO', 'raw'));
+        if ($withAcl) {
+            $this->assertEquals($this->redis, $this->redis->acl($key, 'WHOAMI'));
+        }
+
+        $result = $this->redis->exec();
+        $this->assertIsArray($result, $withAcl ? 5 : 4);
+        $this->assertArrayKey($result, 0, 'is_array');
+        $this->assertArrayKey($result[0], 'redis_version');
+        $this->assertArrayKeyEquals($result, 1, 'hello');
+        $this->assertArrayKey($result, 2, 'is_array');
+        $this->assertArrayKeyEquals($result, 3, 'raw');
+        if ($withAcl) {
+            $this->assertArrayKey($result, 4, 'is_string');
+        }
+    }
+
     public function testInfo() {
         $fields = [
             "redis_version", "arch_bits", "uptime_in_seconds", "uptime_in_days",
