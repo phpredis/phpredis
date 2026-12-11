@@ -229,12 +229,12 @@ class RedisCluster {
     /**
      * @see \Redis::bzPopMax()
      */
-    public function bzpopmax(string|array $key, string|int $timeout_or_key, mixed ...$extra_args): array;
+    public function bzpopmax(string|array $key, string|int $timeout_or_key, mixed ...$extra_args): RedisCluster|array|null|false;
 
     /**
      * @see \Redis::bzPopMin()
      */
-    public function bzpopmin(string|array $key, string|int $timeout_or_key, mixed ...$extra_args): array;
+    public function bzpopmin(string|array $key, string|int $timeout_or_key, mixed ...$extra_args): RedisCluster|array|null|false;
 
     /**
      * @see \Redis::bzmpop()
@@ -299,7 +299,7 @@ class RedisCluster {
     /**
      * @see \Redis::dbSize()
      */
-    public function dbsize(string|array $key_or_address): RedisCluster|int;
+    public function dbsize(string|array $key_or_address): RedisCluster|int|false;
 
     /**
      * @see https://redis.io/commands/copy
@@ -319,7 +319,7 @@ class RedisCluster {
     /**
      * Send a DECRBYFLOAT command for the given key.
      */
-    public function decrbyfloat(string $key, float $value): float;
+    public function decrbyfloat(string $key, float $value): RedisCluster|float|false;
 
     /**
      * @see \Redis::del()
@@ -492,7 +492,7 @@ class RedisCluster {
      * @see https://redis.io/commands/geosearch
      * @redis-readonly
      */
-    public function geosearch(string $key, array|string $position, array|int|float $shape, string $unit, ?array $options = []): RedisCluster|array;
+    public function geosearch(string $key, array|string $position, array|int|float $shape, string $unit, ?array $options = []): RedisCluster|array|false;
 
     /**
      * @see https://redis.io/commands/geosearchstore
@@ -675,7 +675,7 @@ class RedisCluster {
      * @see https://redis.io/commands/hrandfield
      * @redis-readonly
      */
-    public function hrandfield(string $key, ?array $options = null): RedisCluster|string|array;
+    public function hrandfield(string $key, ?array $options = null): RedisCluster|string|array|false;
 
     /**
      * @see \Redis::hSet()
@@ -1494,7 +1494,7 @@ class RedisCluster {
      * @see https://redis.io/commands/zrandmember
      * @redis-readonly
      */
-    public function zrandmember(string $key, ?array $options = null): RedisCluster|string|array;
+    public function zrandmember(string $key, ?array $options = null): RedisCluster|string|array|false;
 
     /**
      * @see \Redis::zRangeByLex()
