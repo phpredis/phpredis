@@ -1084,7 +1084,12 @@ PHP_METHOD(Redis, close)
 
     ZEND_PARSE_PARAMETERS_NONE();
 
-    redis_sock = redis_sock_get_connected(INTERNAL_FUNCTION_PARAM_PASSTHRU);
+    /* Not redis_sock_get_connected(), which opens a connection to close it.
+     * A failed socket stays failed until reconnect(). */
+    redis_sock = redis_sock_get_instance(getThis(), 1);
+    if (redis_sock == NULL || redis_sock->status == REDIS_SOCK_STATUS_FAILED) {
+        RETURN_FALSE;
+    }
 
     if (redis_sock_disconnect(redis_sock, 1, 1) == SUCCESS) {
         RETURN_TRUE;

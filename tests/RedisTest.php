@@ -7460,6 +7460,40 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    public function testCloseNotConnected() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis connection handling');
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        list($host, $port) = explode(':', stream_socket_get_name($server, false));
+        $client = new Redis();
+        $peer = null;
+        try {
+            $this->assertTrue($client->connect($host, (int)$port, 1));
+            $peer = stream_socket_accept($server, 1);
+            $this->assertTrue(is_resource($peer));
+            $this->assertTrue($client->close());
+            $this->assertFalse($client->isConnected());
+
+            /* Closing a closed client opens no connection */
+            $this->assertTrue($client->close());
+            $read = [$server];
+            $write = $except = null;
+            $this->assertEquals(0, stream_select($read, $write, $except, 0, 200000));
+
+            /* and does not depend on the server */
+            fclose($server);
+            $server = null;
+            $this->assertTrue($client->close());
+            $this->assertFalse($client->isConnected());
+        } finally {
+            unset($client);
+            if (is_resource($peer)) fclose($peer);
+            if (is_resource($server)) fclose($server);
+        }
+    }
+
     public function testReconnectNotConnected() {
         $class = $this->getRedisClass();
         $client = new $class;
