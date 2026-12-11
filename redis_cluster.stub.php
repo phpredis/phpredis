@@ -264,7 +264,7 @@ class RedisCluster {
     /**
      * @see \Redis::client()
      */
-    public function client(string|array $key_or_address, string $subcommand, ?string $arg = null): array|string|bool;
+    public function client(string|array $key_or_address, string $subcommand, ?string $arg = null): RedisCluster|array|string|bool;
 
     /**
      * @see \Redis::close()
