@@ -2750,11 +2750,8 @@ PHP_METHOD(RedisCluster, acl) {
         RETURN_FALSE;
     }
 
-    if (cluster_is_atomic(c)) {
-        cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
-    } else {
-        cluster_enqueue_response(c, cmd->slot, cb, redis_empty_ctx);
-    }
+    cluster_process_directed_response(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
+                                      cmd->slot, cb);
 
     redis_cmd_free(cmd);
 }
@@ -2953,11 +2950,8 @@ PHP_METHOD(RedisCluster, info) {
         RETURN_FALSE;
     }
 
-    if (cluster_is_atomic(c)) {
-        cluster_info_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
-    } else {
-        cluster_enqueue_response(c, slot, cluster_info_resp, redis_empty_ctx);
-    }
+    cluster_process_directed_response(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
+                                      slot, cluster_info_resp);
 
     redis_cmd_free(cmd);
 }
@@ -3021,11 +3015,8 @@ PHP_METHOD(RedisCluster, client) {
     }
 
     /* Now enqueue or process response */
-    if (cluster_is_atomic(c)) {
-        cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
-    } else {
-        cluster_enqueue_response(c, slot, cb, redis_empty_ctx);
-    }
+    cluster_process_directed_response(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
+                                      slot, cb);
 
     redis_cmd_free(cmd);
 }
@@ -3479,11 +3470,8 @@ PHP_METHOD(RedisCluster, echo) {
     }
 
     /* Process bulk response */
-    if (cluster_is_atomic(c)) {
-        cluster_bulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
-    } else {
-        cluster_enqueue_response(c, slot, cluster_bulk_resp, redis_empty_ctx);
-    }
+    cluster_process_directed_response(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
+                                      slot, cluster_bulk_resp);
 
     redis_cmd_free(cmd);
 }
@@ -3532,13 +3520,8 @@ PHP_METHOD(RedisCluster, rawcommand) {
     }
 
     /* Process variant response */
-    if (cluster_is_atomic(c)) {
-        cluster_variant_raw_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
-                                 redis_empty_ctx);
-    } else {
-        cluster_enqueue_response(c, cmd->slot, cluster_variant_raw_resp,
-                                 redis_empty_ctx);
-    }
+    cluster_process_directed_response(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
+                                      cmd->slot, cluster_variant_raw_resp);
 
     redis_cmd_free(cmd);
 }
