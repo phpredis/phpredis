@@ -3773,6 +3773,92 @@ class Redis {
     public function sAddArray(string $key, array $values): int;
 
     /**
+     * Add or update set members with optional expiration (Redis 8.12+).
+     * Options accept 'MNX' or 'MXX', and 'KEEPTTL' or one of 'EX', 'PX', 'EXAT',
+     * and 'PXAT' as a key with a non-negative integer value.
+     * Omitting the expiration option clears existing TTLs for the listed members.
+     *
+     * @return Redis|int|false 1 if at least one member changed, 0 if none did.
+     * @see https://redis.io/docs/latest/commands/saddex/
+     */
+    public function saddex(string $key, array $members, ?array $options = null): Redis|int|false;
+
+    /**
+     * Set member TTLs in seconds (Redis 8.12+). The optional mode is NX, XX, GT, or LT.
+     *
+     * @return Redis|array|false One integer status per member, in input order.
+     * @see https://redis.io/docs/latest/commands/sexpire/
+     */
+    public function sexpire(string $key, int $ttl, array $members, ?string $mode = null): Redis|array|false;
+
+    /**
+     * Set member TTLs in milliseconds (Redis 8.12+). The optional mode is NX, XX, GT, or LT.
+     *
+     * @return Redis|array|false One integer status per member, in input order.
+     * @see https://redis.io/docs/latest/commands/spexpire/
+     */
+    public function spexpire(string $key, int $ttl, array $members, ?string $mode = null): Redis|array|false;
+
+    /**
+     * Set member expiration as a Unix timestamp in seconds (Redis 8.12+).
+     * The optional mode is NX, XX, GT, or LT.
+     *
+     * @return Redis|array|false One integer status per member, in input order.
+     * @see https://redis.io/docs/latest/commands/sexpireat/
+     */
+    public function sexpireat(string $key, int $time, array $members, ?string $mode = null): Redis|array|false;
+
+    /**
+     * Set member expiration as a Unix timestamp in milliseconds (Redis 8.12+).
+     * The optional mode is NX, XX, GT, or LT.
+     *
+     * @return Redis|array|false One integer status per member, in input order.
+     * @see https://redis.io/docs/latest/commands/spexpireat/
+     */
+    public function spexpireat(string $key, int $mstime, array $members, ?string $mode = null): Redis|array|false;
+
+    /**
+     * Get member TTLs in seconds (Redis 8.12+).
+     *
+     * @return Redis|array|false One TTL per member, with -1 for no TTL and -2 for a missing member.
+     * @see https://redis.io/docs/latest/commands/sttl/
+     */
+    public function sttl(string $key, array $members): Redis|array|false;
+
+    /**
+     * Get member TTLs in milliseconds (Redis 8.12+).
+     *
+     * @return Redis|array|false One TTL per member, with -1 for no TTL and -2 for a missing member.
+     * @see https://redis.io/docs/latest/commands/spttl/
+     */
+    public function spttl(string $key, array $members): Redis|array|false;
+
+    /**
+     * Get member expiration timestamps in seconds (Redis 8.12+).
+     *
+     * @return Redis|array|false One timestamp per member, with -1 for no TTL and -2 for a missing member.
+     * @see https://redis.io/docs/latest/commands/sexpiretime/
+     */
+    public function sexpiretime(string $key, array $members): Redis|array|false;
+
+    /**
+     * Get member expiration timestamps in milliseconds (Redis 8.12+).
+     * Timestamps outside PHP's integer range are returned as decimal strings.
+     *
+     * @return Redis|array|false One timestamp per member, with -1 for no TTL and -2 for a missing member.
+     * @see https://redis.io/docs/latest/commands/spexpiretime/
+     */
+    public function spexpiretime(string $key, array $members): Redis|array|false;
+
+    /**
+     * Clear expiration on set members (Redis 8.12+).
+     *
+     * @return Redis|array|false One integer status per member, in input order.
+     * @see https://redis.io/docs/latest/commands/spersist/
+     */
+    public function spersist(string $key, array $members): Redis|array|false;
+
+    /**
      * Given one or more Redis SETS, this command returns all of the members from the first
      * set that are not in any subsequent set.
      *
