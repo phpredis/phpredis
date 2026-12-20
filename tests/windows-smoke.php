@@ -47,10 +47,14 @@ try {
     if ($peer === false) {
         throw new RuntimeException('Unable to accept reply fixture connection');
     }
-    $reply = ":3000000000\r\n*2\r\n:9223372036854775807\r\n:-9223372036854775808\r\n";
+    $reply = ":3000000000\r\n*2\r\n:9223372036854775807\r\n:-9223372036854775808\r\n" .
+             ":3000000000\r\n:-3000000000\r\n:3000000000\r\n:-3000000000\r\n";
     if (fwrite($peer, $reply) !== strlen($reply) ||
         $client->rawCommand('PING') !== 3000000000 ||
-        $client->rawCommand('PING') !== [PHP_INT_MAX, PHP_INT_MIN]) {
+        $client->rawCommand('PING') !== [PHP_INT_MAX, PHP_INT_MIN] ||
+        $client->incrBy('key', 0) !== 3000000000 ||
+        $client->decrBy('key', 0) !== -3000000000 ||
+        $client->pipeline()->incrBy('key', 0)->decrBy('key', 0)->exec() !== [3000000000, -3000000000]) {
         throw new RuntimeException('Signed 64-bit integer reply decoding failed');
     }
 } finally {
