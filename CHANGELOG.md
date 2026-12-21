@@ -5,17 +5,16 @@ All changes to phpredis will be documented in this file.
 We're basing this format on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and PhpRedis adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-# [6.4.0] - Unreleased
+# [6.4.0] - 2026-12-22 ([GitHub](https://github.com/phpredis/phpredis/releases/tag/6.4.0), [PECL](https://pecl.php.net/package/redis/6.4.0))
 
-## Fixed
+PhpRedis 6.4.0 adds Redis and Valkey commands including `MSETEX`, `DELEX`,
+`XACKDEL`, and `BLESS`. It also adds `reconnect()` to `Redis` and `RedisCluster`,
+supports the optional phpser serializer, and enables persistent connections
+on thread-safe PHP builds.
 
-- Fix session tests on builds without igbinary or msgpack. The test runner now
-  loads those serializers in child PHP processes only when the parent has them loaded.
-  [#3075](https://github.com/phpredis/phpredis/issues/3075)
-
-# [6.4.0RC3] - 2026-12-07 ([GitHub](https://github.com/phpredis/phpredis/releases/tag/6.4.0RC3), [PECL](https://pecl.php.net/package/redis/6.4.0RC3))
-
-Since 6.4.0RC2, this release fixes crashes in pipelines, streams, and session handling. It also prevents unintended writes after serialization errors and restores several 6.3.0 argument and reply conventions.
+See the [upgrade notes](#upgrading-from-630-to-640) before moving from 6.3.0.
+The [RC1](#640rc1---2026-11-23-github-pecl), [RC2](#640rc2---2026-11-30-github-pecl),
+and [RC3](#640rc3---2026-12-07-github-pecl) entries list the changes in each candidate.
 
 ### Sponsors :sparkling_heart:
 
@@ -27,6 +26,33 @@ Since 6.4.0RC2, this release fixes crashes in pipelines, streams, and session ha
 - [Salvatore Sanfilippo](https://github.com/antirez)
 - [Scott Helme](https://github.com/ScottHelme)
 - [Ty](https://github.com/karock)
+
+## Fixed since 6.4.0RC3
+
+- Prevent a `RedisCluster` use-after-free when a topology refresh leaves
+  previously mapped slots uncovered. Fix memory leaks during slot mapping
+  and `MOVED` redirections.
+  [ef556c74](https://github.com/phpredis/phpredis/commit/ef556c74fe1a18545af706c6bd0d58d1cd7d462d)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Apply the current client's read timeout when reusing a pooled or persistent
+  connection. A timeout of `0` restores PHP's `default_socket_timeout`, even
+  on an open connection. Use `-1` for no limit.
+  [33ff1496](https://github.com/phpredis/phpredis/commit/33ff14961e62258b823f4bd5bd57d3c1de433f2d)
+  ([Marcin Gil](https://github.com/marcing))
+- Apply `RedisCluster::setOption(Redis::OPT_READ_TIMEOUT, $timeout)` to all
+  seeds, primaries, and replicas immediately, including open connections.
+  The cluster redirection timeout remains unchanged.
+  [0690263a](https://github.com/phpredis/phpredis/commit/0690263a6503fbb6abd1d105fd2ec963a1607b41)
+  ([Marcin Gil](https://github.com/marcing))
+
+## Tests
+
+- Preserve non-ASCII bytes in session IDs passed to child PHP processes.
+  [59aa37c0](https://github.com/phpredis/phpredis/commit/59aa37c0f58f5c281d9672e766b761b6a1134b45)
+  ([Michael Grunder](https://github.com/michael-grunder))
+- Fix session tests on builds without igbinary or msgpack. The test runner now
+  loads those serializers in child PHP processes only when the parent has them loaded.
+  [#3075](https://github.com/phpredis/phpredis/issues/3075)
 
 ## Upgrading from 6.3.0 to 6.4.0
 
@@ -91,6 +117,21 @@ the prefix. Collection keys still receive the prefix. This applies to
   `$redis->scan($iterator, '*')` sends `MATCH app:*` with the prefix `app:`.
 - Pass `''` to match only the prefix itself (`MATCH app:` in this example),
   as an omitted pattern did in 6.3.0.
+
+# [6.4.0RC3] - 2026-12-07 ([GitHub](https://github.com/phpredis/phpredis/releases/tag/6.4.0RC3), [PECL](https://pecl.php.net/package/redis/6.4.0RC3))
+
+Since 6.4.0RC2, this release fixes crashes in pipelines, streams, and session handling. It also prevents unintended writes after serialization errors and restores several 6.3.0 argument and reply conventions.
+
+### Sponsors :sparkling_heart:
+
+- [A-VISION Advisering en Begeleiding B.V.](https://github.com/A-VISION-BV)
+- [Avtandil Kikabidze](https://github.com/akalongman)
+- [Boring Observability](https://github.com/boring-o11y)
+- [Geoffrey Hoffman](https://github.com/phpguru)
+- [Open LMS](https://github.com/open-lms-open-source)
+- [Salvatore Sanfilippo](https://github.com/antirez)
+- [Scott Helme](https://github.com/ScottHelme)
+- [Ty](https://github.com/karock)
 
 ## Fixed
 
