@@ -778,6 +778,8 @@ static int cluster_map_slots(redisCluster *c, const clusterReply *r) {
     const char *host;
     char key[1024];
 
+    /* This frees every node, so drop slot pointers too.  Slots the new
+     * reply doesn't cover must read as unmapped rather than dangle. */
     zend_hash_clean(c->nodes);
     memset(c->master, 0, sizeof(c->master));
 
@@ -1242,15 +1244,13 @@ PHP_REDIS_API int cluster_map_keyspace(redisCluster *c) {
             mapped = !cluster_map_slots(c, slots);
             // Bin anything mapped, if we failed somewhere
             if (!mapped) {
-                memset(c->master, 0, sizeof(redisClusterNode*)*REDIS_CLUSTER_SLOTS);
+                memset(c->master, 0, sizeof(c->master));
             }
+            cluster_free_reply(slots, 1);
         }
         redis_sock_disconnect(seed, 0, 1);
         if (mapped) break;
     } ZEND_HASH_FOREACH_END();
-
-    // Clean up slots reply if we got one
-    if (slots) cluster_free_reply(slots, 1);
 
     // Throw an exception if we couldn't map
     if (!mapped) {
@@ -1685,6 +1685,8 @@ static int cluster_update_slot(redisCluster *c) {
         if (!node) {
             node = cluster_node_create(c, c->redir_host, c->redir_host_len,
                 c->redir_port, c->redir_slot, 0);
+            klen = snprintf(key, sizeof(key), "%s:%d", c->redir_host, c->redir_port);
+            zend_hash_str_update_ptr(c->nodes, key, klen, node);
         }
 
         /* Map the slot to this node */
@@ -1825,7 +1827,6 @@ PHP_REDIS_API int cluster_send_pipeline(redisCluster *c, RedisSock *sock,
 PHP_REDIS_API short cluster_send_command(redisCluster *c, short slot, const char *cmd,
                                          int cmd_len)
 {
-    redisClusterNode *node;
     int resp, timedout = 0;
 
     if (slot < 0 || slot >= REDIS_CLUSTER_SLOTS || !cluster_slot(c, slot)) {
@@ -1884,9 +1885,9 @@ PHP_REDIS_API short cluster_send_command(redisCluster *c, short slot, const char
                if (FAILURE == cluster_update_slot(c)) {
                    return -1;
                }
-               /* A successful remap may still omit the redirected slot. */
-               node = cluster_slot(c, slot);
-               c->cmd_sock = node ? node->sock : NULL;
+               /* A failover remap can leave this slot unmapped */
+               c->cmd_sock = cluster_slot(c, slot) ? cluster_slot_master_sock(c, slot) : NULL;
+               /* Verify slot is valid after update */
                if (!c->cmd_sock) {
                    CLUSTER_THROW_EXCEPTION("Socket for slot is NULL after MOVED redirection", 0);
                    return -1;
@@ -3597,7 +3598,7 @@ static int mbulk_resp_loop_dbl(RedisSock *redis_sock, zval *z_result,
         if (line != NULL) {
             add_next_index_double(z_result, atof(line));
             efree(line);
-        } else if (EG(exception)) {
+        } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
         } else {
             add_next_index_bool(z_result, 0);
@@ -3616,13 +3617,16 @@ static int mbulk_resp_loop_raw(RedisSock *redis_sock, zval *z_result,
 
     // Iterate over the number we have
     while (count--) {
-        // Read the line, which should never come back null
         line = redis_sock_read(redis_sock, &line_len);
-        if (line == NULL) return FAILURE;
-
-        // Add to our result array
-        add_next_index_stringl(z_result, line, line_len);
-        efree(line);
+        if (line != NULL) {
+            add_next_index_stringl(z_result, line, line_len);
+            efree(line);
+        } else if (redis_sock_read_failed(redis_sock)) {
+            return FAILURE;
+        } else {
+            /* NULL elements (e.g. GEOHASH misses): keep draining the reply */
+            add_next_index_bool(z_result, 0);
+        }
     }
 
     // Success!
@@ -3646,7 +3650,7 @@ static int mbulk_resp_loop(RedisSock *redis_sock, zval *z_result,
             redis_unpack(redis_sock, line, line_len, &z_unpacked);
             add_next_index_zval(z_result, &z_unpacked);
             efree(line);
-        } else if (EG(exception)) {
+        } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
         } else {
             add_next_index_bool(z_result, 0);
@@ -3731,7 +3735,7 @@ static int mbulk_resp_loop_zipdbl(RedisSock *redis_sock, zval *z_result,
                 key = NULL;
                 efree(line);
             }
-        } else if (EG(exception)) {
+        } else if (redis_sock_read_failed(redis_sock)) {
             if (key) efree(key);
             return FAILURE;
         }
@@ -3754,7 +3758,7 @@ static int mbulk_resp_loop_assoc(RedisSock *redis_sock, zval *z_result,
         if (line != NULL) {
             redis_unpack(redis_sock, line, line_len, &z_unpacked);
             efree(line);
-        } else if (EG(exception)) {
+        } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
         } else {
             ZVAL_FALSE(&z_unpacked);

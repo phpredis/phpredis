@@ -488,6 +488,8 @@ zend_object * create_cluster_context(zend_class_entry *class_type) {
 
     // Allocate our RedisSock we'll use to store prefix/serialization flags
     cluster->flags = ecalloc(1, sizeof(RedisSock));
+    /* Subclasses can bypass __construct(). */
+    cluster->flags->type = REDIS_SOCK_CLUSTER;
 
     // Allocate our hash table for seeds
     ALLOC_HASHTABLE(cluster->seeds);
@@ -541,7 +543,6 @@ static void redis_cluster_init(redisCluster *c, HashTable *ht_seeds, double time
     if (context)
         redis_sock_set_context_zval(c->flags, context);
 
-    c->flags->type = REDIS_SOCK_CLUSTER;
     c->flags->timeout = timeout;
     c->flags->read_timeout = read_timeout;
     c->flags->persistent = persistent;
@@ -3108,7 +3109,7 @@ static void cluster_kscan_cmd(INTERNAL_FUNCTION_PARAMETERS,
     if (EG(exception) || completed)
         RETURN_FALSE;
 
-    if (c->flags->scan & REDIS_SCAN_PREFIX) {
+    if (pat && (c->flags->scan & REDIS_SCAN_PREFIX)) {
         pat_free = redis_key_prefix(c->flags, &pat, &pat_len);
     }
 
@@ -3276,7 +3277,7 @@ PHP_METHOD(RedisCluster, scan) {
     if (EG(exception) || completed)
         RETURN_FALSE;
 
-    if (c->flags->scan & REDIS_SCAN_PREFIX) {
+    if (pat && (c->flags->scan & REDIS_SCAN_PREFIX)) {
         pat_free = redis_key_prefix(c->flags, &pat, &pat_len);
     }
 

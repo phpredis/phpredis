@@ -10,7 +10,7 @@ $opt = getopt('', [
 
 $handler = $opt['handler'] ?? NULL;
 $save_path = $opt['save-path'] ?? NULL;
-$id = $opt['id'] ?? NULL;
+$id = isset($opt['id']) ? rawurldecode($opt['id']) : NULL;
 $sleep = $opt['sleep'] ?? 0;
 $max_execution_time = $opt['max-execution-time'] ?? 0;
 $lock_retries = $opt['lock-retries'] ?? 0;

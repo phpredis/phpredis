@@ -241,6 +241,90 @@ class Redis_Test extends TestSuite {
         $this->assertGT(-1, $ret[0] ?? -1);
     }
 
+    protected function checkSubscription($redis, $method, $channels, $prefix, $host, $port) {
+        if (!function_exists('pcntl_fork') || !function_exists('stream_socket_pair'))
+            $this->markTestSkipped('Subscription callbacks require a publisher process');
+
+        $redis->setOption(Redis::OPT_PREFIX, $prefix);
+        $redis->setOption(Redis::OPT_READ_TIMEOUT, 1);
+        $pipes = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
+        $this->assertTrue(is_array($pipes));
+        $pid = pcntl_fork();
+        if ($pid == -1) {
+            fclose($pipes[0]);
+            fclose($pipes[1]);
+            throw new RuntimeException('Unable to fork subscription publisher');
+        }
+
+        if ($pid == 0) {
+            fclose($pipes[0]);
+            stream_set_blocking($pipes[1], false);
+            try {
+                $class = $this->getRedisClass();
+                $publisher = new $class();
+                $publisher->connect($host, $port, 2);
+                if ($this->getAuth()) $publisher->auth($this->getAuth());
+                $publish = $method === 'ssubscribe' ? 'spublish' : 'publish';
+                $deadline = microtime(true) + 5;
+                do {
+                    foreach ($channels as $channel)
+                        $publisher->rawCommand($publish, $prefix . rtrim($channel, '*'), 'payload');
+                    usleep(10000);
+                    fread($pipes[1], 1);
+                } while (!feof($pipes[1]) && microtime(true) < $deadline);
+                exit(0);
+            } catch (Throwable $e) {
+                fwrite(STDERR, $e->getMessage() . "\n");
+                exit(1);
+            }
+        }
+
+        fclose($pipes[1]);
+        $received = [];
+        $unsubscribe = ['subscribe' => 'unsubscribe', 'psubscribe' => 'punsubscribe',
+                        'ssubscribe' => 'sunsubscribe'][$method];
+        try {
+            $redis->$method($channels, function (...$args) use (&$received, $channels, $unsubscribe) {
+                $channel = $args[count($args) - 2];
+                $received[$channel] = $args[count($args) - 1];
+                if (count($received) === count($channels)) $args[0]->$unsubscribe($channels);
+            });
+        } catch (RedisClusterException $e) {
+            /* RedisCluster keeps reading after the last unsubscribe. */
+            if (count($received) !== count($channels) || strpos($e->getMessage(), 'read error') === false)
+                throw $e;
+        } finally {
+            $redis->close();
+            fclose($pipes[0]);
+            pcntl_waitpid($pid, $status);
+        }
+
+        $this->assertTrue(pcntl_wifexited($status));
+        $this->assertEquals(0, pcntl_wexitstatus($status));
+        $expected = [];
+        foreach ($channels as $channel)
+            $expected[$prefix . rtrim($channel, '*')] = 'payload';
+        ksort($expected);
+        ksort($received);
+        $this->assertEquals($expected, $received);
+    }
+
+    public function testShardSubscribe() {
+        if ($this->is_dragonfly || !$this->haveCommand('SSUBSCRIBE'))
+            $this->markTestSkipped();
+
+        foreach (['', 'prefix:'] as $prefix) {
+            foreach ([['{subscription}:one'], ['{subscription}:one', '{subscription}:two']] as $channels) {
+                $class = $this->getRedisClass();
+                $redis = new $class();
+                $redis->connect($this->getHost(), $this->getPort(), 2);
+                if ($this->getAuth()) $redis->auth($this->getAuth());
+                $this->checkSubscription($redis, 'ssubscribe', $channels, $prefix,
+                                         $this->getHost(), $this->getPort());
+            }
+        }
+    }
+
     // Run some simple tests against the PUBSUB command.  This is problematic, as we
     // can't be sure what's going on in the instance, but we can do some things.
     public function testPubSub() {
@@ -4714,6 +4798,92 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    /* Preserve 6.3's drain-and-throw behavior so the connection stays aligned. */
+    public function testThrowingErrorInsideArrayDrains() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis RESP2 reply handling');
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        [$host, $port] = explode(':', stream_socket_get_name($server, false));
+
+        $cases = [
+            /* [command, arguments, reply, throws] */
+            ['mget', [['a', 'b', 'c']], "*3\r\n$5\r\nfirst\r\n-LOADING simulated\r\n$5\r\nstale\r\n", true],
+            ['hgetall', ['h'], "*4\r\n$1\r\nk\r\n-LOADING simulated\r\n$1\r\nx\r\n$5\r\nstale\r\n", true],
+            ['zmscore', ['z', 'a', 'b', 'c'], "*3\r\n$1\r\n1\r\n-LOADING simulated\r\n$1\r\n2\r\n", true],
+            /* Non-throwing element errors still become false and keep the link */
+            ['mget', [['a', 'b', 'c']], "*3\r\n$5\r\nfirst\r\n-WRONGTYPE simulated\r\n$5\r\nstale\r\n", false],
+        ];
+
+        try {
+            foreach ([Redis::ATOMIC, Redis::PIPELINE, Redis::MULTI] as $mode) {
+                foreach ($cases as [$command, $args, $reply, $throws]) {
+                    $client = new Redis();
+                    $peer = null;
+                    try {
+                        $this->assertTrue($client->connect($host, (int)$port, 1, null, 0, 1));
+                        $peer = stream_socket_accept($server, 1);
+                        $this->assertTrue(is_resource($peer));
+                        $wire = $mode == Redis::MULTI ? "+OK\r\n+QUEUED\r\n*1\r\n" : '';
+                        $wire .= $reply . "$5\r\nfresh\r\n";
+                        $this->assertEquals(strlen($wire), fwrite($peer, $wire));
+
+                        $run = function ($client) use ($mode, $command, $args) {
+                            if ($mode != Redis::ATOMIC) $client->multi($mode);
+                            $res = $client->$command(...$args);
+                            return $mode == Redis::ATOMIC ? $res : $client->exec()[0];
+                        };
+
+                        if ($throws) {
+                            $this->assertThrowsMatch($client, $run, '/LOADING simulated/');
+                        } else {
+                            $this->assertEquals(['first', false, 'stale'], $run($client));
+                        }
+                        $this->assertTrue($client->isConnected());
+                        $this->assertEquals('fresh', $client->get('probe'));
+                    } finally {
+                        if (is_resource($peer)) fclose($peer);
+                        unset($client);
+                    }
+                }
+            }
+        } finally {
+            fclose($server);
+        }
+    }
+
+    public function testMGetThrowingWakeupDrains() {
+        require_once __DIR__ . '/SerializationHelpers.php';
+
+        $keys = ['{wakeup}:object', '{wakeup}:missing', '{wakeup}:tail'];
+        $this->redis->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_PHP);
+        $this->redis->set($keys[0], new ThrowingWakeupValue());
+        $this->redis->del($keys[1]);
+        $this->redis->set($keys[2], 'tail');
+        $this->redis->set('{wakeup}:probe', 'fresh');
+        $clientId = $this->rawCommandArray($keys[0], ['CLIENT', 'ID']);
+        $modes = [Redis::ATOMIC];
+        if ($this->haveMulti()) $modes[] = Redis::MULTI;
+        if ($this->havePipeline()) $modes[] = Redis::PIPELINE;
+
+        foreach ($modes as $mode) {
+            $this->assertThrowsMatch(null, function () use ($keys, $mode) {
+                if ($mode != Redis::ATOMIC) $this->redis->multi($mode);
+                $this->redis->mget($keys);
+                if ($mode != Redis::ATOMIC) $this->redis->exec();
+            }, '/Wakeup failed/');
+            $this->assertEquals('fresh', $this->redis->get('{wakeup}:probe'));
+            $after = $this->rawCommandArray($keys[0], ['CLIENT', 'ID']);
+            if ($mode === Redis::PIPELINE && $this->redis instanceof RedisCluster) {
+                // An aborted cluster pipeline closes its participating sockets.
+                $this->assertNotEquals($clientId, $after);
+            } else {
+                $this->assertEquals($clientId, $after);
+            }
+        }
+    }
+
     public function testMultiEmpty()
     {
         $ret = $this->redis->multi()->exec();
@@ -7981,6 +8151,48 @@ class Redis_Test extends TestSuite {
         $this->assertIsArray($all_keys, 0);
     }
 
+    public function testScanPrefixEmptyPattern() {
+        /* Keep the unprefixed key on the same cluster node as the prefixed keys. */
+        $prefix = '{' . uniqid('scan-prefix:') . '}:';
+        $outside = 'outside:' . $prefix;
+        $this->redis->set($outside, 'value');
+        $this->redis->setOption(Redis::OPT_PREFIX, $prefix);
+        $this->redis->setOption(Redis::OPT_SCAN, Redis::SCAN_PREFIX);
+        $this->redis->setOption(Redis::OPT_SCAN, Redis::SCAN_RETRY);
+
+        $this->redis->set('', 'value');
+        $this->redis->hMSet('hash', [$prefix => 'value', $outside => 'value']);
+        $this->redis->sAdd('set', $prefix, $outside);
+        $this->redis->zAdd('zset', 1, $prefix, 2, $outside);
+
+        $clusterClass = $this->getRedisClusterClass();
+        $nodeArgs = $this->redis instanceof $clusterClass ? ['hash'] : [];
+        foreach ([[], [null], ['']] as $pattern) {
+            $expected = $pattern === [''] ? [$prefix] : [$prefix, $outside];
+            foreach (['scan' => '', 'hscan' => 'hash', 'sscan' => 'set', 'zscan' => 'zset'] as $method => $key) {
+                $it = null;
+                $found = [];
+                do {
+                    $batch = $method === 'scan'
+                        ? $this->redis->scan($it, ...$nodeArgs, ...$pattern)
+                        : $this->redis->$method($key, $it, ...$pattern);
+                    if ($method === 'hscan' || $method === 'zscan') {
+                        $batch = array_keys($batch);
+                    } elseif ($method === 'scan' && $pattern !== ['']) {
+                        /* An unfiltered node scan also visits unrelated keys. */
+                        $batch = array_intersect($batch, $expected);
+                    }
+                    $found = array_merge($found, $batch);
+                } while ($it !== 0);
+                $this->assertEqualsCanonicalizing($expected, array_unique($found));
+            }
+        }
+
+        $this->redis->del('', 'hash', 'set', 'zset');
+        $this->redis->setOption(Redis::OPT_PREFIX, '');
+        $this->redis->del($outside);
+    }
+
     public function testMaxRetriesOption() {
         $maxRetriesExpected = 5;
         $this->redis->setOption(Redis::OPT_MAX_RETRIES, $maxRetriesExpected);
@@ -8682,6 +8894,12 @@ class Redis_Test extends TestSuite {
         $this->addCities('gk');
         $this->assertEquals($this->rawCommandArray('gk', ['geohash', 'gk', 'Chico', 'Sacramento']), $this->redis->geohash('gk', 'Chico', 'Sacramento'));
         $this->assertEquals($this->rawCommandArray('gk', ['geohash', 'gk', 'Chico']), $this->redis->geohash('gk', 'Chico'));
+
+        /* Missing members are NULL elements; the whole reply must be drained */
+        $this->redis->del('{gk}missing');
+        $this->assertEquals([false, false, false], $this->redis->geohash('{gk}missing', 'a', 'b', 'c'));
+        $this->assertTrue($this->redis->set('{gk}after', 'v'));
+        $this->assertEquals('v', $this->redis->get('{gk}after'));
     }
 
     public function testGeoDist() {
@@ -8937,6 +9155,38 @@ class Redis_Test extends TestSuite {
         }
 
         return $ids;
+    }
+
+    public function testXAddNumericFields() {
+        if (!$this->minVersionCheck('5.0'))
+            $this->markTestSkipped();
+
+        $fields = [-1 => 'negative', PHP_INT_MIN => 'minimum', 0 => 'zero',
+                   PHP_INT_MAX => 'maximum', 'field' => 'text'];
+        $modes = [null];
+        if ($this->haveMulti()) $modes[] = Redis::MULTI;
+        if ($this->havePipeline()) $modes[] = Redis::PIPELINE;
+        $serializer = $this->redis->getOption(Redis::OPT_SERIALIZER);
+        $key = 'numeric-stream-fields';
+        try {
+            foreach ($this->getSerializers() as $testSerializer) {
+                $this->redis->setOption(Redis::OPT_SERIALIZER, $testSerializer);
+                foreach ($modes as $mode) {
+                    $this->redis->del($key);
+                    if ($mode !== null) $this->redis->multi($mode);
+                    $id = $this->redis->xAdd($key, '1-0', $fields);
+                    if ($mode !== null) {
+                        $this->assertEquals(['1-0'], $this->redis->exec());
+                    } else {
+                        $this->assertEquals('1-0', $id);
+                    }
+                    $this->assertEquals(['1-0' => $fields], $this->redis->xRange($key, '-', '+'));
+                }
+            }
+        } finally {
+            $this->redis->del($key);
+            $this->redis->setOption(Redis::OPT_SERIALIZER, $serializer);
+        }
     }
 
     public function testXAdd() {
@@ -9308,6 +9558,45 @@ class Redis_Test extends TestSuite {
 
         /* Empty query should fail */
         $this->assertFalse(@$this->redis->xRead([]));
+    }
+
+    public function testXReadNumericStreamNames() {
+        if (!$this->minVersionCheck('5.0'))
+            $this->markTestSkipped();
+
+        $modes = [null];
+        if ($this->haveMulti()) $modes[] = Redis::MULTI;
+        if ($this->havePipeline()) $modes[] = Redis::PIPELINE;
+        $prefix = $this->redis->getOption(Redis::OPT_PREFIX);
+        try {
+            foreach (['', 'numeric-stream:'] as $testPrefix) {
+                $this->redis->setOption(Redis::OPT_PREFIX, $testPrefix);
+                foreach ([-1, PHP_INT_MIN, 0, PHP_INT_MAX, 'stream-name'] as $stream) {
+                    $this->redis->del((string)$stream);
+                    try {
+                        $this->assertEquals('1-0', $this->redis->xAdd((string)$stream, '1-0', ['field' => 'value']));
+                        $expected = [$testPrefix . $stream => ['1-0' => ['field' => 'value']]];
+                        foreach ($modes as $mode) {
+                            $group = 'group-' . ($mode ?? 'atomic');
+                            $this->assertTrue($this->redis->xGroup('CREATE', (string)$stream, $group, '0'));
+                            if ($mode !== null) $this->redis->multi($mode);
+                            $read = $this->redis->xRead([$stream => '0']);
+                            $groupRead = $this->redis->xReadGroup($group, 'consumer', [$stream => '>']);
+                            if ($mode !== null) {
+                                $this->assertEquals([$expected, $expected], $this->redis->exec());
+                            } else {
+                                $this->assertEquals($expected, $read);
+                                $this->assertEquals($expected, $groupRead);
+                            }
+                        }
+                    } finally {
+                        $this->redis->del((string)$stream);
+                    }
+                }
+            }
+        } finally {
+            $this->redis->setOption(Redis::OPT_PREFIX, $prefix);
+        }
     }
 
     public function testXRead() {

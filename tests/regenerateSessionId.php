@@ -9,7 +9,7 @@ $opt = getopt('', [
 
 $handler = $opt['handler'] ?? NULL;
 $save_path = $opt['save-path'] ?? NULL;
-$id = $opt['id'] ?? NULL;
+$id = isset($opt['id']) ? rawurldecode($opt['id']) : NULL;
 $locking_enabled = !!($opt['locking-enabled'] ?? false);
 $destroy_previous = !!($opt['destroy-previous'] ?? false);
 $proxy = !!($opt['proxy'] ?? false);

@@ -114,7 +114,7 @@ jobs:
         if: matrix.server == 'redis' || matrix.server == 'dragonfly'
         env:
           REDIS_PPA_URI: "packages.redis.io/deb"
-          REDIS_PPA_KEY: "packages.redis.io/gpg"
+          REDIS_PPA_KEY: "packages.redis.io/keys/deb"
         run: |
           curl -fsSL "https://$REDIS_PPA_KEY" | \
             sudo gpg --dearmor -o /usr/share/keyrings/redis.gpg
