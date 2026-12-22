@@ -564,6 +564,88 @@ ht_free_subs(zval *data)
     efree(Z_PTR_P(data));
 }
 
+/* Forget the messages that were read ahead of a confirmation */
+static void
+redis_sub_pending_free(RedisSock *redis_sock)
+{
+    if (redis_sock->sub_pending) {
+        zend_hash_destroy(redis_sock->sub_pending);
+        efree(redis_sock->sub_pending);
+        redis_sock->sub_pending = NULL;
+    }
+}
+
+/* Whether any subscribe loop is running on this socket */
+static zend_bool
+redis_sub_loop_running(const RedisSock *redis_sock)
+{
+    int i;
+
+    for (i = 0; i < REDIS_SUBS_BUCKETS; i++) {
+        if (redis_sock->subs[i])
+            return 1;
+    }
+
+    return 0;
+}
+
+/* Take the oldest message that was read ahead of a confirmation */
+static zend_bool
+redis_sub_pending_shift(RedisSock *redis_sock, zval *z_resp)
+{
+    HashPosition pos;
+    zend_ulong idx;
+    zval *z_msg;
+
+    if (redis_sock->sub_pending == NULL)
+        return 0;
+
+    zend_hash_internal_pointer_reset_ex(redis_sock->sub_pending, &pos);
+    z_msg = zend_hash_get_current_data_ex(redis_sock->sub_pending, &pos);
+    if (z_msg == NULL) {
+        redis_sub_pending_free(redis_sock);
+        return 0;
+    }
+
+    zend_hash_get_current_key_ex(redis_sock->sub_pending, NULL, &idx, &pos);
+    ZVAL_COPY(z_resp, z_msg);
+    zend_hash_index_del(redis_sock->sub_pending, idx);
+
+    return 1;
+}
+
+/* Read the next confirmation of a (un)subscribe command.  A subscribed
+ * connection can hold messages that were published before the command was
+ * sent: they are kept for the subscribe loop, in the order they came. */
+static int
+redis_sub_read_confirmation(RedisSock *redis_sock, const char *kw, zval *z_resp)
+{
+    const zval *z_type;
+
+    for (;;) {
+        ZVAL_NULL(z_resp);
+        if (!redis_sock_read_multibulk_reply_zval(redis_sock, z_resp) ||
+            (z_type = zend_hash_index_find(Z_ARRVAL_P(z_resp), 0)) == NULL ||
+            Z_TYPE_P(z_type) != IS_STRING
+        ) {
+            return FAILURE;
+        }
+
+        if (!zend_string_equals_literal_ci(Z_STR_P(z_type), "message") &&
+            !zend_string_equals_literal_ci(Z_STR_P(z_type), "pmessage") &&
+            !zend_string_equals_literal_ci(Z_STR_P(z_type), "smessage")
+        ) {
+            return strcasecmp(Z_STRVAL_P(z_type), kw) == 0 ? SUCCESS : FAILURE;
+        }
+
+        if (redis_sock->sub_pending == NULL) {
+            ALLOC_HASHTABLE(redis_sock->sub_pending);
+            zend_hash_init(redis_sock->sub_pending, 0, NULL, ZVAL_PTR_DTOR, 0);
+        }
+        zend_hash_next_index_insert(redis_sock->sub_pending, z_resp);
+    }
+}
+
 PHP_REDIS_API int
 redis_subscribe_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
                          zval *z_tab, RedisCmdCtx ctx)
@@ -581,20 +663,8 @@ redis_subscribe_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     zend_hash_init(subs, 0, NULL, ht_free_subs, 0);
     // Consume response(s) from subscribe, which will vary on argc
     while(sctx->argc--) {
-        ZVAL_NULL(&z_resp);
-        if (!redis_sock_read_multibulk_reply_zval(redis_sock, &z_resp)) {
-            goto error;
-        }
-
-        // We'll need to find the command response
-        if ((z_tmp = zend_hash_index_find(Z_ARRVAL(z_resp), 0)) == NULL ||
-            Z_TYPE_P(z_tmp) != IS_STRING
-        ) {
-            goto error;
-        }
-
         // Make sure the command response matches the command we called
-        if(strcasecmp(Z_STRVAL_P(z_tmp), sctx->kw) !=0) {
+        if (redis_sub_read_confirmation(redis_sock, sctx->kw, &z_resp) != SUCCESS) {
             goto error;
         }
 
@@ -639,10 +709,15 @@ redis_subscribe_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
         int tab_idx = 1, is_pmsg = 0;
         const HashTable *ht_tab;
         zend_string *zs;
+        zend_bool queued;
 
-        ZVAL_NULL(&z_resp);
-        if (!redis_sock_read_multibulk_reply_zval(redis_sock, &z_resp)) {
-            goto failure;
+        /* Messages read ahead of a confirmation come first */
+        queued = redis_sub_pending_shift(redis_sock, &z_resp);
+        if (!queued) {
+            ZVAL_NULL(&z_resp);
+            if (!redis_sock_read_multibulk_reply_zval(redis_sock, &z_resp)) {
+                goto failure;
+            }
         }
 
         ht_tab = Z_ARRVAL(z_resp);
@@ -683,8 +758,14 @@ redis_subscribe_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 
         /* Find our callback, either by channel or pattern string */
         zs = z_pat != NULL ? Z_STR_P(z_pat) : Z_STR_P(z_chan);
-        if ((cb = zend_hash_find_ptr(redis_sock->subs[i], zs)) == NULL)
+        if ((cb = zend_hash_find_ptr(redis_sock->subs[i], zs)) == NULL) {
+            /* A message read ahead, for a channel that was left meanwhile */
+            if (queued) {
+                zval_ptr_dtor_nogc(&z_resp);
+                continue;
+            }
             goto failure;
+        }
 
         // Different args for SUBSCRIBE and PSUBSCRIBE
         z_args[0] = *object;
@@ -712,6 +793,9 @@ redis_subscribe_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
         zval_ptr_dtor_nogc(&z_resp);
     }
 
+    /* The loop is over: what was read ahead has nobody to go to */
+    redis_sub_pending_free(redis_sock);
+
     RETVAL_TRUE;
     return SUCCESS;
 
@@ -719,8 +803,17 @@ redis_subscribe_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 error:
     zend_hash_destroy(subs);
     efree(subs);
+    zval_ptr_dtor_nogc(&z_resp);
+    /* A running loop still takes what was read ahead */
+    if (!redis_sub_loop_running(redis_sock)) {
+        redis_sub_pending_free(redis_sock);
+    }
+    RETVAL_FALSE;
+    return FAILURE;
+
 failure:
     zval_ptr_dtor_nogc(&z_resp);
+    redis_sub_pending_free(redis_sock);
     RETVAL_FALSE;
     return FAILURE;
 }
@@ -748,13 +841,15 @@ PHP_REDIS_API int redis_unsubscribe_response(INTERNAL_FUNCTION_PARAMETERS,
     array_init_size(&z_ret, sctx->argc);
 
     while (sctx->argc--) {
-        ZVAL_NULL(&z_resp);
-        if (!redis_sock_read_multibulk_reply_zval(redis_sock, &z_resp) ||
+        if (redis_sub_read_confirmation(redis_sock, sctx->kw, &z_resp) != SUCCESS ||
             (z_chan = zend_hash_index_find(Z_ARRVAL(z_resp), 1)) == NULL ||
             Z_TYPE_P(z_chan) != IS_STRING
         ) {
             zval_ptr_dtor_nogc(&z_resp);
             zval_ptr_dtor_nogc(&z_ret);
+            if (!redis_sub_loop_running(redis_sock)) {
+                redis_sub_pending_free(redis_sock);
+            }
             RETVAL_FALSE;
             return FAILURE;
         }
@@ -775,6 +870,11 @@ PHP_REDIS_API int redis_unsubscribe_response(INTERNAL_FUNCTION_PARAMETERS,
         zend_hash_destroy(redis_sock->subs[i]);
         efree(redis_sock->subs[i]);
         redis_sock->subs[i] = NULL;
+    }
+
+    /* Without a loop, what was read ahead has nobody to go to */
+    if (!redis_sub_loop_running(redis_sock)) {
+        redis_sub_pending_free(redis_sock);
     }
 
     RETVAL_ZVAL(&z_ret, 0, 1);
@@ -3684,7 +3784,12 @@ redis_sock_disconnect(RedisSock *redis_sock, int force, int is_reset_mode)
 {
     if (redis_sock == NULL) {
         return FAILURE;
-    } else if (redis_sock->stream) {
+    }
+
+    /* Messages read ahead belong to the connection */
+    redis_sub_pending_free(redis_sock);
+
+    if (redis_sock->stream) {
         if (redis_sock->persistent) {
             ConnectionPool *p = NULL;
             if (zend_ini_long_literal("redis.pconnect.pooling_enabled")) {
@@ -4275,6 +4380,7 @@ PHP_REDIS_API void redis_free_socket(RedisSock *redis_sock)
             redis_sock->subs[i] = NULL;
         }
     }
+    redis_sub_pending_free(redis_sock);
     redis_sock_free_auth(redis_sock);
     redis_free_reply_callbacks(redis_sock);
     redis_sock_release_hello(&redis_sock->hello);
