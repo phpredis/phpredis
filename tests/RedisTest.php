@@ -4874,7 +4874,13 @@ class Redis_Test extends TestSuite {
                 if ($mode != Redis::ATOMIC) $this->redis->exec();
             }, '/Wakeup failed/');
             $this->assertEquals('fresh', $this->redis->get('{wakeup}:probe'));
-            $this->assertEquals($clientId, $this->rawCommandArray($keys[0], ['CLIENT', 'ID']));
+            $after = $this->rawCommandArray($keys[0], ['CLIENT', 'ID']);
+            if ($mode === Redis::PIPELINE && $this->redis instanceof RedisCluster) {
+                // An aborted cluster pipeline closes its participating sockets.
+                $this->assertNotEquals($clientId, $after);
+            } else {
+                $this->assertEquals($clientId, $after);
+            }
         }
     }
 
@@ -8994,7 +9000,10 @@ class Redis_Test extends TestSuite {
         ];
         $modes = [Redis::ATOMIC];
         if ($this->haveMulti()) $modes[] = Redis::MULTI;
-        if ($this->havePipeline()) $modes[] = Redis::PIPELINE;
+        // RedisCluster only accepts rawCommand() outside pipeline mode.
+        if ($this->havePipeline() && !($this->redis instanceof RedisCluster)) {
+            $modes[] = Redis::PIPELINE;
+        }
 
         try {
             foreach ($values as [$decimal, $hex]) {
@@ -9017,9 +9026,15 @@ class Redis_Test extends TestSuite {
                     $this->assertEquals($decimal, $this->redis->get($key));
                 }
             }
-            $expected = PHP_INT_SIZE == 8 ? 3000000000 : '3000000000';
-            $this->assertEquals([1, [$expected], 2],
-                $this->redis->eval('return {1, {3000000000}, 2}', [$key], 1));
+            $large = PHP_INT_SIZE == 8 ? 3000000000 : '3000000000';
+            $expected = [1, [$large], 2];
+            $script = 'return {1, {3000000000}, 2}';
+            $this->assertEquals($expected, $this->redis->eval($script, [$key], 1));
+            if ($this->havePipeline()) {
+                $this->redis->multi(Redis::PIPELINE);
+                $this->redis->eval($script, [$key], 1);
+                $this->assertEquals([$expected], $this->redis->exec());
+            }
         } finally {
             $this->redis->del($key, $key . ':bits');
         }
