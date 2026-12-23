@@ -11539,7 +11539,7 @@ class Redis_Test extends TestSuite {
 
         $runner = $this->sessionRunner()->lifetime(600);
         $this->assertSessionRunnerResult($runner);
-        $this->assertEquals(600, $this->redis->ttl($runner->getSessionKey()));
+        $this->assertBetween($this->redis->ttl($runner->getSessionKey()), 595, 600);
     }
 
     public function testSession_ttl_resetOnWrite() {
@@ -11551,7 +11551,7 @@ class Redis_Test extends TestSuite {
         $runner2 = $this->sessionRunner()->id($runner1->getId())->lifetime(1800);
         $this->assertSessionRunnerResult($runner2);
 
-        $this->assertEquals(1800, $this->redis->ttl($runner2->getSessionKey()));
+        $this->assertBetween($this->redis->ttl($runner2->getSessionKey()), 1795, 1800);
     }
 
     public function testSession_ttl_resetOnRead() {
@@ -11561,10 +11561,10 @@ class Redis_Test extends TestSuite {
 
         $runner = $this->sessionRunner()->lifetime(600)->data($data);
         $this->assertSessionRunnerResult($runner);
-        $this->redis->expire($runner->getSessionKey(), 9999);
+        $this->assertTrue($this->redis->expire($runner->getSessionKey(), 9999));
 
         $this->assertEquals($data, $runner->getData());
-        $this->assertEquals(600, $this->redis->ttl($runner->getSessionKey()));
+        $this->assertBetween($this->redis->ttl($runner->getSessionKey()), 595, 600);
     }
 
     public function testDigest() {
