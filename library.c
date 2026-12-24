@@ -663,10 +663,7 @@ ht_free_subs(zval *data)
 {
     subscribeCallback *cb = Z_PTR_P(data);
 
-    zval_ptr_dtor(&cb->fci.function_name);
-    if (cb->fci_cache.object) {
-        OBJ_RELEASE(cb->fci_cache.object);
-    }
+    redis_subscribe_callback_release(cb);
     efree(cb);
 }
 
@@ -675,10 +672,7 @@ redis_subs_store(HashTable *ht, zend_string *key, const subscribeCallback *src)
 {
     subscribeCallback cb = *src;
 
-    Z_TRY_ADDREF(cb.fci.function_name);
-    if (cb.fci_cache.object) {
-        GC_ADDREF(cb.fci_cache.object);
-    }
+    redis_subscribe_callback_addref(&cb);
     zend_hash_update_mem(ht, key, &cb, sizeof(cb));
 }
 
@@ -694,16 +688,6 @@ redis_subscribe_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     int i;
 
     ZEND_ASSERT(object != NULL);
-
-    /* A __call/__callStatic trampoline is single-use and freed by
-     * zend_call_function(), so resolve it fresh on each message instead of
-     * caching a dangling function_handler across channels or messages. */
-    if (sctx->cb.fci_cache.function_handler &&
-        (sctx->cb.fci_cache.function_handler->common.fn_flags & ZEND_ACC_CALL_VIA_TRAMPOLINE))
-    {
-        zend_free_trampoline(sctx->cb.fci_cache.function_handler);
-        sctx->cb.fci_cache = empty_fcall_info_cache;
-    }
 
     ALLOC_HASHTABLE(subs);
     zend_hash_init(subs, 0, NULL, ht_free_subs, 0);
@@ -818,10 +802,7 @@ redis_subscribe_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
         /* Copy and retain the callback on the stack so unsubscribe() or
          * re-subscribing inside the callback cannot free it mid-call. */
         local_cb = *cb;
-        Z_TRY_ADDREF(local_cb.fci.function_name);
-        if (local_cb.fci_cache.object) {
-            GC_ADDREF(local_cb.fci_cache.object);
-        }
+        redis_subscribe_callback_addref(&local_cb);
 
         // Different args for SUBSCRIBE and PSUBSCRIBE
         z_args[0] = *object;
@@ -843,10 +824,7 @@ redis_subscribe_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
         // Execute callback
         call_res = zend_call_function(&local_cb.fci, &local_cb.fci_cache);
 
-        zval_ptr_dtor(&local_cb.fci.function_name);
-        if (local_cb.fci_cache.object) {
-            OBJ_RELEASE(local_cb.fci_cache.object);
-        }
+        redis_subscribe_callback_release(&local_cb);
         zval_ptr_dtor(&z_ret);
         zval_ptr_dtor_nogc(&z_resp);
         ZVAL_NULL(&z_resp);

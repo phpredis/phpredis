@@ -9148,6 +9148,38 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    /* A queued subscribe has to keep its callback until exec() runs it. */
+    public function testPipelinedSubscribeCallback() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis pipeline callback ownership');
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        list($host, $port) = explode(':', stream_socket_get_name($server, false));
+
+        try {
+            $client = new Redis();
+            $this->assertTrue($client->connect($host, (int)$port, 1));
+            $peer = stream_socket_accept($server, 1);
+            $this->assertTrue(is_resource($peer));
+            fwrite($peer, "*3\r\n$9\r\nsubscribe\r\n$5\r\nchan1\r\n:1\r\n" .
+                          "*3\r\n$7\r\nmessage\r\n$5\r\nchan1\r\n$2\r\nhi\r\n");
+
+            $received = new ArrayObject();
+            $client->pipeline()->subscribe(['chan1'], function ($redis, $channel, $message) use ($received) {
+                $received[] = [$channel, $message];
+                $redis->close();
+            });
+            $this->assertThrowsMatch($client, function ($client) {
+                $client->exec();
+            }, '/Connection closed/');
+            $this->assertEquals([['chan1', 'hi']], $received->getArrayCopy());
+            fclose($peer);
+        } finally {
+            fclose($server);
+        }
+    }
+
     /* STREAMS */
 
     protected function addStreamEntries($key, $count) {

@@ -18,6 +18,20 @@ typedef struct subscribeContext {
     subscribeCallback cb;
 } subscribeContext;
 
+static inline void redis_subscribe_callback_addref(subscribeCallback *cb) {
+    Z_TRY_ADDREF(cb->fci.function_name);
+    if (cb->fci_cache.object) {
+        GC_ADDREF(cb->fci_cache.object);
+    }
+}
+
+static inline void redis_subscribe_callback_release(subscribeCallback *cb) {
+    zval_ptr_dtor(&cb->fci.function_name);
+    if (cb->fci_cache.object) {
+        OBJ_RELEASE(cb->fci_cache.object);
+    }
+}
+
 /* Construct a raw command */
 RedisCmd *redis_build_raw_cmd(const zval *z_args, int argc);
 

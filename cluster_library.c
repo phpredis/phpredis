@@ -2576,12 +2576,9 @@ PHP_REDIS_API void cluster_sub_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *
         // Set arg count
         fci.param_count = tab_idx;
         ZVAL_UNDEF(&z_ret);
+
+        /* Resolving a trampoline fills in the cache, which can't be reused */
         call_fcc = fci_cache;
-        if (call_fcc.function_handler &&
-            (call_fcc.function_handler->common.fn_flags & ZEND_ACC_CALL_VIA_TRAMPOLINE))
-        {
-            call_fcc = empty_fcall_info_cache;
-        }
 
         // Execute our callback
         if (zend_call_function(&fci, &call_fcc) != SUCCESS || EG(exception)) {

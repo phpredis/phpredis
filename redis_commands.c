@@ -1545,6 +1545,15 @@ RedisCmd *redis_pubsub_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
     return cmd;
 }
 
+static void
+redis_subscribe_ctx_dtor(void *ptr)
+{
+    subscribeContext *sctx = ptr;
+
+    redis_subscribe_callback_release(&sctx->cb);
+    efree(sctx);
+}
+
 /* SUBSCRIBE/PSUBSCRIBE/SSUBSCRIBE */
 RedisCmd *
 redis_subscribe_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, const char *kw, size_t kw_len)
@@ -1563,13 +1572,27 @@ redis_subscribe_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, const c
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
     ht_chan = Z_ARRVAL_P(z_arr);
+
+    /* A __call/__callStatic trampoline is single-use and freed by
+     * zend_call_function(), so have each call resolve it afresh instead of
+     * caching a function_handler that will dangle. */
+    if (fcc.function_handler &&
+        (fcc.function_handler->common.fn_flags & ZEND_ACC_CALL_VIA_TRAMPOLINE))
+    {
+        zend_free_trampoline(fcc.function_handler);
+        fcc = empty_fcall_info_cache;
+    }
+
     if (zend_hash_num_elements(ht_chan) == 0)
         return NULL;
 
+    /* The command may be queued until exec(), by which time the arguments we
+     * were called with are gone, so the context owns the callback. */
     sctx = ecalloc(1, sizeof(*sctx));
     sctx->kw = kw;
     sctx->cb.fci = fci;
     sctx->cb.fci_cache = fcc;
+    redis_subscribe_callback_addref(&sctx->cb);
     sctx->argc = zend_hash_num_elements(ht_chan);
 
     // Start command construction
@@ -1583,12 +1606,12 @@ redis_subscribe_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, const c
         } else if (!redis_cmd_cat_key_zval(cmd, z_chan)) {
             php_error_docref(NULL, E_WARNING, "All shard channels needs to belong to a single slot");
             redis_cmd_free(cmd);
-            efree(sctx);
+            redis_subscribe_ctx_dtor(sctx);
             return NULL;
         }
     } ZEND_HASH_FOREACH_END();
 
-    redis_cmd_set_ctx_ex(cmd, sctx, redis_cmd_ctx_efree);
+    redis_cmd_set_ctx_ex(cmd, sctx, redis_subscribe_ctx_dtor);
 
     if (!is_shard) {
         // Pick a slot at random
