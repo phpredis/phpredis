@@ -3270,6 +3270,41 @@ class Redis_Test extends TestSuite {
         $this->assertFalse($this->redis->wait(-1, -1));
     }
 
+    public function testReplicaOf() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis REPLICAOF command packing');
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        list($host, $port) = explode(':', stream_socket_get_name($server, false));
+
+        $peer = null;
+        try {
+            $client = new Redis();
+            $this->assertTrue($client->connect($host, (int)$port, 1, null, 0, 1));
+            $peer = stream_socket_accept($server, 1);
+            $this->assertTrue(is_resource($peer));
+
+            $no_one = "*3\r\n$9\r\nREPLICAOF\r\n$2\r\nNO\r\n$3\r\nONE\r\n";
+            $cases = [
+                [['10.0.0.1'], "*3\r\n$9\r\nREPLICAOF\r\n$8\r\n10.0.0.1\r\n$4\r\n6379\r\n"],
+                [['10.0.0.1', 6380], "*3\r\n$9\r\nREPLICAOF\r\n$8\r\n10.0.0.1\r\n$4\r\n6380\r\n"],
+                [[], $no_one],
+                [[null, 6380], $no_one],
+                [['', 6380], $no_one],
+            ];
+            foreach ($cases as [$args, $expected]) {
+                fwrite($peer, "+OK\r\n");
+                $this->assertTrue($client->replicaof(...$args));
+                $this->assertEquals($expected, fread($peer, 1024));
+            }
+        } finally {
+            unset($client);
+            if (is_resource($peer)) fclose($peer);
+            fclose($server);
+        }
+    }
+
     public function testInfo() {
         $sequence = [false];
         if ($this->haveMulti())

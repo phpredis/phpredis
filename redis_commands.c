@@ -1309,7 +1309,7 @@ RedisCmd *redis_replicaof_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_soc
 
     ZEND_PARSE_PARAMETERS_START(0, 2)
         Z_PARAM_OPTIONAL
-        Z_PARAM_STR(host)
+        Z_PARAM_STR_OR_NULL(host)
         Z_PARAM_LONG(port)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
@@ -1320,7 +1320,7 @@ RedisCmd *redis_replicaof_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_soc
 
     cmd = redis_cmd_create(redis_sock, kw, kw_len);
 
-    if (ZEND_NUM_ARGS() == 2) {
+    if (host && ZSTR_LEN(host)) {
         redis_cmd_cat_zstr(cmd, host);
         redis_cmd_cat_long(cmd, port);
     } else {
