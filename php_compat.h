@@ -132,6 +132,33 @@ redis_hash_fetch_ops(zend_string *zstr)
 }
 #endif
 
+static zend_always_inline void *
+redis_hash_alloc_context(const php_hash_ops *ops)
+{
+#if PHP_VERSION_ID >= 80400
+    return php_hash_alloc_context(ops);
+#else
+    /* XXH3_state_t requires 64-byte alignment on SIMD builds. */
+    const size_t align = 64;
+    char *base = ecalloc(1, ops->context_size + align);
+    size_t offset = align - ((uintptr_t)base & (align - 1));
+    char *ptr = base + offset;
+    ptr[-1] = (char)offset;
+    return ptr;
+#endif
+}
+
+static zend_always_inline void
+redis_hash_free_context(const php_hash_ops *ops, void *ctx)
+{
+#if PHP_VERSION_ID >= 80400
+    php_hash_free_context(ops, ctx);
+#else
+    unsigned char offset = ((unsigned char *)ctx)[-1];
+    efree((char *)ctx - offset);
+#endif
+}
+
 #if PHP_VERSION_ID < 80200
 static zend_always_inline zend_bool
 zend_string_starts_with_cstr(const zend_string *str, const char *prefix,

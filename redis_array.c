@@ -183,7 +183,7 @@ PHP_METHOD(RedisArray, __construct)
     ZEND_PARSE_PARAMETERS_START(1, 2)
         Z_PARAM_ZVAL(z0)
         Z_PARAM_OPTIONAL
-        Z_PARAM_ARRAY(z_opts)
+        Z_PARAM_ARRAY_OR_NULL(z_opts)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     /* Bail if z0 isn't a string or an array.
@@ -214,8 +214,11 @@ PHP_METHOD(RedisArray, __construct)
 
         /* extract previous ring. */
         zpData = REDIS_HASH_STR_FIND_STATIC(hOpts, "previous");
-        if (zpData && Z_TYPE_P(zpData) == IS_ARRAY && zend_hash_num_elements(Z_ARRVAL_P(zpData)) > 0) {
-            hPrev = Z_ARRVAL_P(zpData);
+        if (zpData) {
+            ZVAL_DEREF(zpData);
+            if (Z_TYPE_P(zpData) == IS_ARRAY && zend_hash_num_elements(Z_ARRVAL_P(zpData)) > 0) {
+                hPrev = Z_ARRVAL_P(zpData);
+            }
         }
 
 
@@ -238,6 +241,12 @@ PHP_METHOD(RedisArray, __construct)
                        d_connect_timeout, read_timeout, consistent,
                        algorithm, user, pass);
 
+    if (ra) {
+        ra->auto_rehash = b_autorehash;
+        ra->connect_timeout = d_connect_timeout;
+        if (ra->prev) ra->prev->auto_rehash = b_autorehash;
+    }
+
     if (algorithm) zend_string_release(algorithm);
     if (user) zend_string_release(user);
     if (pass) zend_string_release(pass);
@@ -246,18 +255,19 @@ PHP_METHOD(RedisArray, __construct)
 
 finish:
 
-    if(ra) {
-        ra->auto_rehash = b_autorehash;
-        ra->connect_timeout = d_connect_timeout;
-        if(ra->prev) ra->prev->auto_rehash = b_autorehash;
+    if (ra) {
         obj = PHPREDIS_ZVAL_GET_OBJECT(redis_array_object, getThis());
+        if (obj->ra) {
+            if (obj->ra->prev) redis_array_free(obj->ra->prev);
+            redis_array_free(obj->ra);
+        }
         obj->ra = ra;
     }
 }
 
 static void
 ra_forward_call(INTERNAL_FUNCTION_PARAMETERS, RedisArray *ra, const char *cmd,
-                int cmd_len, zval *z_args, zval *z_new_target)
+                size_t cmd_len, zval *z_args, zval *z_new_target)
 {
 
     zval z_fun, *redis_inst, *z_callargs, *zp_tmp;
@@ -275,7 +285,12 @@ ra_forward_call(INTERNAL_FUNCTION_PARAMETERS, RedisArray *ra, const char *cmd,
         redis_inst = ra->z_multi_exec; /* we already have the instance */
     } else {
         /* extract key and hash it. */
-        if ((zp_tmp = zend_hash_index_find(h_args, 0)) == NULL || Z_TYPE_P(zp_tmp) != IS_STRING) {
+        if ((zp_tmp = zend_hash_index_find(h_args, 0)) == NULL) {
+            php_error_docref(NULL, E_ERROR, "Could not find key");
+            RETURN_FALSE;
+        }
+        ZVAL_DEREF(zp_tmp);
+        if (Z_TYPE_P(zp_tmp) != IS_STRING) {
             php_error_docref(NULL, E_ERROR, "Could not find key");
             RETURN_FALSE;
         }
@@ -284,8 +299,10 @@ ra_forward_call(INTERNAL_FUNCTION_PARAMETERS, RedisArray *ra, const char *cmd,
 
         /* find node */
         redis_inst = ra_find_node(ra, key, key_len, NULL);
-        if(!redis_inst) {
-            php_error_docref(NULL, E_ERROR, "Could not find any redis servers for this key.");
+        if (!redis_inst) {
+            if (!EG(exception)) {
+                php_error_docref(NULL, E_ERROR, "Could not find any redis servers for this key.");
+            }
             RETURN_FALSE;
         }
     }
@@ -323,27 +340,31 @@ ra_forward_call(INTERNAL_FUNCTION_PARAMETERS, RedisArray *ra, const char *cmd,
         /* call using discarded temp value and extract exec results after. */
         call_user_function(&redis_ce->function_table, redis_inst, &z_fun, return_value, argc, z_callargs);
         zval_ptr_dtor_nogc(return_value);
+        ZVAL_NULL(return_value);
 
-        /* add keys to index. */
-        ra_index_key(key, key_len, redis_inst);
+        if (!EG(exception)) {
+            /* add keys to index. */
+            ra_index_key(key, key_len, redis_inst);
 
-        /* call EXEC */
-        ra_index_exec(redis_inst, return_value, 0);
+            /* call EXEC */
+            ra_index_exec(redis_inst, return_value, 0);
+        }
     } else { /* call directly through. */
         call_user_function(&redis_ce->function_table, redis_inst, &z_fun, return_value, argc, z_callargs);
 
-        if (!b_write_cmd) {
+        if (!b_write_cmd && !EG(exception)) {
             /* check if we have an error. */
             if (ra->prev && ra_call_failed(return_value, cmd)) { /* there was an error reading, try with prev ring. */
                 /* Free previous return value */
                 zval_ptr_dtor_nogc(return_value);
+                ZVAL_NULL(return_value);
 
                 /* ERROR, FALLBACK TO PREVIOUS RING and forward a reference to the first redis instance we were looking at. */
                 ra_forward_call(INTERNAL_FUNCTION_PARAM_PASSTHRU, ra->prev, cmd, cmd_len, z_args, z_new_target ? z_new_target : redis_inst);
             }
 
             /* Autorehash if the key was found on the previous node if this is a read command and auto rehashing is on */
-            if (ra->auto_rehash && z_new_target && !ra_call_failed(return_value, cmd)) { /* move key from old ring to new ring */
+            if (!EG(exception) && ra->auto_rehash && z_new_target && !ra_call_failed(return_value, cmd)) { /* move key from old ring to new ring */
                 ra_move_key(key, key_len, redis_inst, z_new_target);
             }
         }
@@ -466,14 +487,14 @@ PHP_METHOD(RedisArray, _rehash)
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
         Z_PARAM_OPTIONAL
-        Z_PARAM_FUNC(z_cb, z_cb_cache)
+        Z_PARAM_FUNC_EX(z_cb, z_cb_cache, 1, 0)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     if ((ra = redis_array_get(getThis())) == NULL) {
         RETURN_FALSE;
     }
 
-    if (ZEND_NUM_ARGS() == 0) {
+    if (!ZEND_FCI_INITIALIZED(z_cb)) {
         ra_rehash(ra, NULL, NULL);
     } else {
         ra_rehash(ra, &z_cb, &z_cb_cache);
@@ -513,8 +534,18 @@ multihost_distribute_call(RedisArray *ra, zval *return_value, zval *z_fun, int a
 
     /* Iterate our RedisArray nodes */
     for (i = 0; i < ra->count; ++i) {
+        ZVAL_UNDEF(&z_tmp);
         /* Call each node in turn */
-        call_user_function(&redis_array_ce->function_table, &ra->redis[i], z_fun, &z_tmp, argc, argv);
+        if (call_user_function(&redis_ce->function_table, &ra->redis[i], z_fun, &z_tmp, argc, argv) != SUCCESS ||
+            EG(exception))
+        {
+            if (!Z_ISUNDEF(z_tmp)) {
+                zval_ptr_dtor_nogc(&z_tmp);
+            }
+            zval_ptr_dtor_nogc(return_value);
+            ZVAL_FALSE(return_value);
+            return;
+        }
 
         /* Add the result for this host */
         add_assoc_zval_ex(return_value, ZSTR_VAL(ra->hosts[i]), ZSTR_LEN(ra->hosts[i]), &z_tmp);
@@ -807,15 +838,17 @@ PHP_METHOD(RedisArray, mget)
         }
 
         /* call MGET on the node */
+        ZVAL_UNDEF(&z_ret);
         call_user_function(&redis_ce->function_table, &ra->redis[n], &z_fun, &z_ret, 1, &z_arg);
 
         /* cleanup args array */
         zval_ptr_dtor_nogc(&z_arg);
 
         /* Error out if we didn't get a proper response */
-        if (Z_TYPE(z_ret) != IS_ARRAY) {
+        if (EG(exception) || Z_TYPE(z_ret) != IS_ARRAY) {
             /* cleanup */
             zval_ptr_dtor_nogc(&z_ret);
+            zval_ptr_dtor_nogc(&z_fun);
             zval_ptr_dtor_nogc(&z_tmp_array);
             RETVAL_FALSE;
             goto cleanup;
@@ -914,6 +947,7 @@ PHP_METHOD(RedisArray, mset)
 
     /* prepare call */
     ZVAL_STRINGL(&z_fun, "MSET", sizeof("MSET") - 1);
+    zend_bool ok = 1;
 
     /* calls */
     for (n = 0; n < ra->count; ++n) { /* for each node */
@@ -941,17 +975,28 @@ PHP_METHOD(RedisArray, mset)
             continue; /* don't run empty MSETs */
         }
 
+        ZVAL_UNDEF(&z_ret);
         if(ra->index) { /* add MULTI */
             ra_index_multi(&ra->redis[n], MULTI);
             call_user_function(&redis_ce->function_table, &ra->redis[n], &z_fun, &z_ret, 1, &z_argarray);
-            ra_index_keys(&z_argarray, &ra->redis[n]); /* use SADD to add keys to node index */
-            ra_index_exec(&ra->redis[n], NULL, 0); /* run EXEC */
+            zval_ptr_dtor_nogc(&z_ret);
+            ZVAL_NULL(&z_ret);
+            if (!EG(exception)) {
+                ra_index_keys(&z_argarray, &ra->redis[n]); /* use SADD to add keys to node index */
+                ra_index_exec(&ra->redis[n], &z_ret, 0); /* run EXEC */
+            }
         } else {
             call_user_function(&redis_ce->function_table, &ra->redis[n], &z_fun, &z_ret, 1, &z_argarray);
         }
 
         zval_ptr_dtor_nogc(&z_argarray);
+        if (EG(exception) || Z_TYPE(z_ret) == IS_FALSE) {
+            ok = 0;
+        }
         zval_ptr_dtor_nogc(&z_ret);
+        if (EG(exception)) {
+            break;
+        }
     }
 
     zval_ptr_dtor_nogc(&z_fun);
@@ -967,7 +1012,7 @@ PHP_METHOD(RedisArray, mset)
     efree(pos);
     efree(argc_each);
 
-    RETURN_TRUE;
+    RETURN_BOOL(ok);
 }
 
 /* Generic handler for DEL or UNLINK which behave identically to phpredis */
@@ -1022,6 +1067,7 @@ ra_generic_del(INTERNAL_FUNCTION_PARAMETERS, char *kw, int kw_len)
     /* associate each key to a redis node */
     i = 0;
     ZEND_HASH_FOREACH_VAL(h_keys, data) {
+        ZVAL_DEREF(data);
         if (Z_TYPE_P(data) != IS_STRING) {
             php_error_docref(NULL, E_ERROR, "DEL: all keys must be string.");
             RETVAL_FALSE;
@@ -1131,13 +1177,19 @@ ra_generic_scan_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw_len)
     }
 
     if ((redis_inst = ra_find_node(ra, ZSTR_VAL(key), ZSTR_LEN(key), NULL)) == NULL) {
-        php_error_docref(NULL, E_ERROR, "Could not find any redis servers for this key.");
+        if (!EG(exception)) {
+            php_error_docref(NULL, E_ERROR, "Could not find any redis servers for this key.");
+        }
         RETURN_FALSE;
     }
 
     ZVAL_STR(&z_args[0], key);
     ZVAL_NEW_REF(&z_args[1], z_cursor);
-    if (pattern) ZVAL_STR(&z_args[2], pattern);
+    if (pattern) {
+        ZVAL_STR(&z_args[2], pattern);
+    } else {
+        ZVAL_NULL(&z_args[2]);
+    }
     ZVAL_LONG(&z_args[3], count);
 
     ZVAL_STRINGL(&z_fun, kw, kw_len);
@@ -1186,7 +1238,11 @@ PHP_METHOD(RedisArray, scan)
     }
 
     ZVAL_NEW_REF(&z_args[0], z_iter);
-    if (pattern) ZVAL_STR(&z_args[1], pattern);
+    if (pattern) {
+        ZVAL_STR(&z_args[1], pattern);
+    } else {
+        ZVAL_NULL(&z_args[1]);
+    }
     ZVAL_LONG(&z_args[2], count);
 
     ZVAL_STRING(&z_fun, "SCAN");
@@ -1202,12 +1258,17 @@ PHP_METHOD(RedisArray, multi)
     zval *z_redis;
     zend_string *host;
     zend_long multi_value = MULTI;
+    zend_bool multi_value_is_null = 0;
 
     ZEND_PARSE_PARAMETERS_START(1, 2)
         Z_PARAM_STR(host)
         Z_PARAM_OPTIONAL
-        Z_PARAM_LONG(multi_value)
+        Z_PARAM_LONG_OR_NULL(multi_value, multi_value_is_null)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (multi_value_is_null) {
+        multi_value = MULTI;
+    }
 
     if ((ra = redis_array_get(getThis())) == NULL) {
         RETURN_FALSE;

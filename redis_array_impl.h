@@ -32,7 +32,7 @@ void ra_index_del(zval *z_keys, zval *z_redis);
 void ra_index_exec(zval *z_redis, zval *return_value, int keep_all);
 void ra_index_discard(zval *z_redis, zval *return_value);
 void ra_index_unwatch(zval *z_redis, zval *return_value);
-zend_bool ra_is_write_cmd(RedisArray *ra, const char *cmd, int cmd_len);
+zend_bool ra_is_write_cmd(RedisArray *ra, const char *cmd, size_t cmd_len);
 
 void ra_rehash(RedisArray *ra, zend_fcall_info *z_cb, zend_fcall_info_cache *z_cb_cache);
 

@@ -34,14 +34,15 @@ static RedisArray *
 ra_load_hosts(RedisArray *ra, HashTable *hosts, zend_string *user,
               zend_string *pass, long retry_interval, zend_bool b_lazy_connect)
 {
-    int i = 0, host_len;
-    char *host, *p;
-    short port;
+    int i = 0, port;
+    size_t host_len;
+    const char *host, *addr, *scheme_end, *p;
     zval *zpData;
     redis_object *redis;
 
     /* init connections */
     ZEND_HASH_FOREACH_VAL(hosts, zpData) {
+        ZVAL_DEREF(zpData);
         if (Z_TYPE_P(zpData) != IS_STRING) {
             return NULL;
         }
@@ -49,15 +50,39 @@ ra_load_hosts(RedisArray *ra, HashTable *hosts, zend_string *user,
         /* default values */
         host = Z_STRVAL_P(zpData);
         host_len = Z_STRLEN_P(zpData);
-        ra->hosts[i] = zend_string_init(host, host_len, 0);
+        if (host_len == 0 || memchr(host, '\0', host_len) != NULL) {
+            return NULL;
+        }
         port = 6379;
 
-        if((p = strrchr(host, ':'))) { /* found port */
-            host_len = p - host;
-            port = (short)atoi(p+1);
-        } else if(strchr(host,'/') != NULL) { /* unix socket */
+        if (redis_strncasecmp(host, ZEND_STRL("unix://")) == 0 || host[0] == '/') {
             port = -1;
+        } else {
+            scheme_end = strstr(host, "://");
+            addr = scheme_end ? scheme_end + 3 : host;
+            p = strrchr(addr, ':');
+            if (p != NULL && strchr(p, ']') == NULL &&
+                (strchr(addr, ':') == p || (p > addr && p[-1] == ']')))
+            {
+                char *endptr;
+                long port_val;
+
+                if (p == addr || p[1] < '0' || p[1] > '9') {
+                    return NULL;
+                }
+                errno = 0;
+                port_val = strtol(p + 1, &endptr, 10);
+                if (errno != 0 || *endptr != '\0' || port_val < 0 || port_val > 65535) {
+                    return NULL;
+                }
+                host_len = p - host;
+                port = port_val;
+            } else if (strchr(addr, '/') != NULL) { /* unix socket */
+                port = -1;
+            }
         }
+
+        ra->hosts[i] = zend_string_copy(Z_STR_P(zpData));
 
         /* create Redis object */
         object_init_ex(&ra->redis[i], redis_ce);
@@ -131,20 +156,24 @@ ra_init_function_table(RedisArray *ra)
 }
 
 static int
-ra_find_name(const char *name) {
+ra_find_name(const char *name, size_t name_len) {
 
     const char *ini_names, *p, *next;
     /* php_printf("Loading redis array with name=[%s]\n", name); */
+
+    if (name_len == 0) {
+        return 0;
+    }
 
     ini_names = zend_ini_string_literal("redis.arrays.names");
     for(p = ini_names; p;) {
         next = strchr(p, ',');
         if(next) {
-            if(redis_strncmp(p, name, next - p) == 0) {
+            if((size_t)(next - p) == name_len && memcmp(p, name, name_len) == 0) {
                 return 1;
             }
         } else {
-            if(strcmp(p, name) == 0) {
+            if(strlen(p) == name_len && memcmp(p, name, name_len) == 0) {
                 return 1;
             }
             break;
@@ -172,7 +201,7 @@ RedisArray *ra_load_array(const char *name) {
     const char *iptr;
 
     /* find entry */
-    if(!ra_find_name(name))
+    if(!ra_find_name(name, name_len))
         return ra;
 
     ZVAL_NULL(&z_fun);
@@ -371,6 +400,12 @@ ra_make_array(HashTable *hosts, zval *z_fun, zval *z_dist, HashTable *hosts_prev
     RedisArray *ra;
 
     if (!hosts || (count = zend_hash_num_elements(hosts)) == 0) return NULL;
+    if (!zend_finite(connect_timeout) || connect_timeout < 0 || connect_timeout > INT_MAX ||
+        !zend_finite(read_timeout) || read_timeout < -1 || read_timeout > INT_MAX ||
+        retry_interval < 0 || retry_interval > LONG_MAX / 1000)
+    {
+        return NULL;
+    }
 
     /* create object */
     ra = emalloc(sizeof(RedisArray));
@@ -450,7 +485,10 @@ ra_extract_key(RedisArray *ra, const char *key, int key_len)
 
     if (Z_TYPE(ra->z_fun) != IS_NULL) {
         return ra_call_extractor(ra, key, key_len);
-    } else if ((start = strchr(key, '{')) == NULL || (end = strchr(start + 1, '}')) == NULL) {
+    } else if (key_len <= 0 ||
+               (start = memchr(key, '{', key_len)) == NULL ||
+               (end = memchr(start + 1, '}', (size_t)key_len - (size_t)(start + 1 - key))) == NULL)
+    {
         return zend_string_init(key, key_len, 0);
     }
     /* found substring */
@@ -461,7 +499,7 @@ ra_extract_key(RedisArray *ra, const char *key, int key_len)
 static int
 ra_call_distributor(RedisArray *ra, const char *key, int key_len)
 {
-    int ret;
+    int ret = -1;
     zval z_ret, z_argv;
 
     /* check that we can call the extractor function */
@@ -473,9 +511,12 @@ ra_call_distributor(RedisArray *ra, const char *key, int key_len)
     ZVAL_NULL(&z_ret);
     /* call extraction function */
     ZVAL_STRINGL(&z_argv, key, key_len);
-    call_user_function(EG(function_table), NULL, &ra->z_dist, &z_ret, 1, &z_argv);
-
-    ret = (Z_TYPE(z_ret) == IS_LONG) ? Z_LVAL(z_ret) : -1;
+    if (call_user_function(EG(function_table), NULL, &ra->z_dist, &z_ret, 1, &z_argv) == SUCCESS &&
+        !EG(exception) && Z_TYPE(z_ret) == IS_LONG &&
+        Z_LVAL(z_ret) >= 0 && Z_LVAL(z_ret) < ra->count)
+    {
+        ret = Z_LVAL(z_ret);
+    }
 
     zval_ptr_dtor_nogc(&z_argv);
     zval_ptr_dtor_nogc(&z_ret);
@@ -494,35 +535,31 @@ ra_find_node(RedisArray *ra, const char *key, int key_len, int *out_pos)
     }
 
     if (Z_TYPE(ra->z_dist) == IS_NULL) {
-        int i;
-        unsigned long ret = 0xffffffff;
+        size_t i;
+        uint32_t ret = 0xffffffffU;
         const php_hash_ops *ops;
 
         /* hash */
         if (ra->algorithm && (ops = redis_hash_fetch_ops(ra->algorithm))) {
-            /* The union forces alignment suitable for any hash context
-             * struct (they hold uint64_t state); fall back to the heap for
-             * the rare algorithm whose context/digest exceeds the buffer. */
-            union { double align; unsigned char buf[256]; } ctx_stack;
             unsigned char digest_stack[64];
-            void *ctx = ops->context_size <= sizeof(ctx_stack) ? (void *)&ctx_stack
-                                                               : emalloc(ops->context_size);
+            void *ctx = redis_hash_alloc_context(ops);
             unsigned char *digest = ops->digest_size <= sizeof(digest_stack) ? digest_stack
                                                                              : emalloc(ops->digest_size);
 
 #if PHP_VERSION_ID >= 80100
-            ops->hash_init(ctx,NULL);
+            ops->hash_init(ctx, NULL);
 #else
             ops->hash_init(ctx);
 #endif
             ops->hash_update(ctx, (const unsigned char *)ZSTR_VAL(out), ZSTR_LEN(out));
             ops->hash_final(digest, ctx);
 
+            ret = 0;
             memcpy(&ret, digest, MIN(sizeof(ret), ops->digest_size));
-            ret %= 0xffffffff;
+            ret %= 0xffffffffU;
 
             if (digest != digest_stack) efree(digest);
-            if (ctx != (void *)&ctx_stack) efree(ctx);
+            redis_hash_free_context(ops, ctx);
         } else {
             for (i = 0; i < ZSTR_LEN(out); ++i) {
                 CRC32(ret, ZSTR_VAL(out)[i]);
@@ -533,11 +570,11 @@ ra_find_node(RedisArray *ra, const char *key, int key_len, int *out_pos)
         if (ra->continuum) {
             int left = 0, right = ra->continuum->nb_points;
             while (left < right) {
-                i = (int)((left + right) / 2);
-                if (ra->continuum->points[i].value < ret) {
-                    left = i + 1;
+                int mid = left + (right - left) / 2;
+                if (ra->continuum->points[mid].value < ret) {
+                    left = mid + 1;
                 } else {
-                    right = i;
+                    right = mid;
                 }
             }
             if (right == ra->continuum->nb_points) {
@@ -545,7 +582,7 @@ ra_find_node(RedisArray *ra, const char *key, int key_len, int *out_pos)
             }
             pos = ra->continuum->points[right].index;
         } else {
-            pos = (int)((ret ^ 0xffffffff) * ra->count / 0xffffffff);
+            pos = (int)(((uint64_t)(ret ^ 0xffffffffU) * (uint64_t)ra->count) >> 32);
         }
     } else {
         pos = ra_call_distributor(ra, key, key_len);
@@ -680,26 +717,28 @@ ra_index_exec(zval *z_redis, zval *return_value, int keep_all) {
 
     zval z_fun_exec, z_ret, *zp_tmp;
 
+    ZVAL_UNDEF(&z_ret);
     /* run EXEC */
     ZVAL_STRINGL(&z_fun_exec, "EXEC", 4);
     call_user_function(&redis_ce->function_table, z_redis, &z_fun_exec, &z_ret, 0, NULL);
     zval_ptr_dtor_nogc(&z_fun_exec);
 
     /* extract first element of exec array and put into return_value. */
-    if(Z_TYPE(z_ret) == IS_ARRAY) {
-        if(return_value) {
-                if(keep_all) {
-                    zp_tmp = &z_ret;
-                    RETVAL_ZVAL(zp_tmp, 1, 0);
-                } else if ((zp_tmp = zend_hash_index_find(Z_ARRVAL(z_ret), 0)) != NULL) {
-                    RETVAL_ZVAL(zp_tmp, 1, 0);
-                }
+    if (return_value) {
+        if (Z_TYPE(z_ret) == IS_ARRAY) {
+            if (keep_all) {
+                zp_tmp = &z_ret;
+                RETVAL_ZVAL(zp_tmp, 1, 0);
+            } else if ((zp_tmp = zend_hash_index_find(Z_ARRVAL(z_ret), 0)) != NULL) {
+                RETVAL_ZVAL(zp_tmp, 1, 0);
+            } else {
+                RETVAL_FALSE;
+            }
+        } else {
+            RETVAL_FALSE;
         }
     }
     zval_ptr_dtor_nogc(&z_ret);
-
-    /* zval *zptr = &z_ret; */
-    /* php_var_dump(&zptr, 0); */
 }
 
 void
@@ -729,14 +768,14 @@ ra_index_unwatch(zval *z_redis, zval *return_value) {
 }
 
 zend_bool
-ra_is_write_cmd(RedisArray *ra, const char *cmd, int cmd_len) {
+ra_is_write_cmd(RedisArray *ra, const char *cmd, size_t cmd_len) {
 
     zend_bool ret;
-    int i;
+    size_t i;
     char *cmd_up = emalloc(1 + cmd_len);
     /* convert to uppercase */
-    for(i = 0; i < cmd_len; ++i)
-        cmd_up[i] = toupper(cmd[i]);
+    for (i = 0; i < cmd_len; ++i)
+        cmd_up[i] = toupper((unsigned char)cmd[i]);
     cmd_up[cmd_len] = 0;
 
     ret = zend_hash_str_exists(ra->pure_cmds, cmd_up, cmd_len);
@@ -751,7 +790,7 @@ ra_get_key_type(zval *z_redis, const char *key, int key_len, zval *z_from, long 
 
     int i = 0;
     zval z_fun, z_ret, z_arg, *z_data;
-    long success = 1;
+    zend_bool success = 0;
 
     /* Pipelined */
     ra_index_multi(z_from, PIPELINE);
@@ -766,24 +805,29 @@ ra_get_key_type(zval *z_redis, const char *key, int key_len, zval *z_from, long 
     zval_ptr_dtor_nogc(&z_fun);
     zval_ptr_dtor_nogc(&z_ret);
 
-    /* run TYPE */
+    /* run TTL */
     ZVAL_NULL(&z_ret);
     ZVAL_STRINGL(&z_fun, "TTL", 3);
     call_user_function(&redis_ce->function_table, z_redis, &z_fun, &z_ret, 1, &z_arg);
     zval_ptr_dtor_nogc(&z_fun);
     zval_ptr_dtor_nogc(&z_ret);
+    ZVAL_NULL(&z_ret);
 
     /* Get the result from the pipeline. */
     ra_index_exec(z_from, &z_ret, 1);
-    if (Z_TYPE(z_ret) == IS_ARRAY) {
+    if (Z_TYPE(z_ret) == IS_ARRAY && zend_hash_num_elements(Z_ARRVAL(z_ret)) == 2) {
+        success = 1;
         ZEND_HASH_FOREACH_VAL(Z_ARRVAL(z_ret), z_data) {
-            if (z_data == NULL || Z_TYPE_P(z_data) != IS_LONG) {
+            if (i >= 2 || z_data == NULL || Z_TYPE_P(z_data) != IS_LONG) {
                 success = 0;
                 break;
             }
             /* Get the result - Might change in the future to handle doubles as well */
             res[i++] = Z_LVAL_P(z_data);
         } ZEND_HASH_FOREACH_END();
+        if (i != 2) {
+            success = 0;
+        }
     }
     zval_ptr_dtor_nogc(&z_arg);
     zval_ptr_dtor_nogc(&z_ret);
@@ -1126,15 +1170,15 @@ ra_move_key(const char *key, int key_len, zval *z_from, zval *z_to) {
                 /* TODO: report? */
                 break;
         }
-    }
 
-    if(success) {
-        ra_del_key(key, key_len, z_from);
-        ra_index_key(key, key_len, z_to);
-    }
+        if (success) {
+            ra_del_key(key, key_len, z_from);
+            ra_index_key(key, key_len, z_to);
+        }
 
-    /* close transaction */
-    ra_index_exec(z_to, NULL, 0);
+        /* close transaction */
+        ra_index_exec(z_to, NULL, 0);
+    }
 }
 
 /* callback with the current progress, with hostname and count */
@@ -1185,6 +1229,11 @@ ra_rehash_server(RedisArray *ra, zval *z_redis, zend_string *hostname, zend_bool
     zval_ptr_dtor_nogc(&z_argv);
     zval_ptr_dtor_nogc(&z_fun);
 
+    if (EG(exception)) {
+        zval_ptr_dtor_nogc(&z_ret);
+        return;
+    }
+
     if (Z_TYPE(z_ret) == IS_ARRAY) {
         h_keys = Z_ARRVAL(z_ret);
         count = zend_hash_num_elements(h_keys);
@@ -1198,6 +1247,10 @@ ra_rehash_server(RedisArray *ra, zval *z_redis, zend_string *hostname, zend_bool
     /* callback */
     if(z_cb && z_cb_cache) {
         zval_rehash_callback(z_cb, z_cb_cache, hostname, count);
+        if (EG(exception)) {
+            zval_ptr_dtor_nogc(&z_ret);
+            return;
+        }
     }
 
     /* for each key, redistribute */
@@ -1209,9 +1262,15 @@ ra_rehash_server(RedisArray *ra, zval *z_redis, zend_string *hostname, zend_bool
 
         /* check that we're not moving to the same node. */
         zval *z_target = ra_find_node(ra, Z_STRVAL_P(z_ele), Z_STRLEN_P(z_ele), &pos);
+        if (EG(exception)) {
+            break;
+        }
 
         if (z_target && !zend_string_equals(hostname, ra->hosts[pos])) { /* different host */
             ra_move_key(Z_STRVAL_P(z_ele), Z_STRLEN_P(z_ele), z_redis, z_target);
+            if (EG(exception)) {
+                break;
+            }
         }
 
     } ZEND_HASH_FOREACH_END();
@@ -1230,5 +1289,8 @@ ra_rehash(RedisArray *ra, zend_fcall_info *z_cb, zend_fcall_info_cache *z_cb_cac
 
     for(i = 0; i < ra->prev->count; ++i) {
         ra_rehash_server(ra, &ra->prev->redis[i], ra->prev->hosts[i], ra->index, z_cb, z_cb_cache);
+        if (EG(exception)) {
+            break;
+        }
     }
 }
