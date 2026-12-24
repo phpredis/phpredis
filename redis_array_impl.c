@@ -536,7 +536,9 @@ ra_find_node(RedisArray *ra, const char *key, int key_len, int *out_pos)
 
     if (Z_TYPE(ra->z_dist) == IS_NULL) {
         size_t i;
-        uint32_t ret = 0xffffffffU;
+        /* Where keys live depends on the width of this: an algorithm's digest
+         * fills as many of its bytes as it can. */
+        unsigned long ret = 0xffffffff;
         const php_hash_ops *ops;
 
         /* hash */
@@ -554,9 +556,8 @@ ra_find_node(RedisArray *ra, const char *key, int key_len, int *out_pos)
             ops->hash_update(ctx, (const unsigned char *)ZSTR_VAL(out), ZSTR_LEN(out));
             ops->hash_final(digest, ctx);
 
-            ret = 0;
             memcpy(&ret, digest, MIN(sizeof(ret), ops->digest_size));
-            ret %= 0xffffffffU;
+            ret %= 0xffffffff;
 
             if (digest != digest_stack) efree(digest);
             redis_hash_free_context(ops, ctx);
@@ -582,7 +583,10 @@ ra_find_node(RedisArray *ra, const char *key, int key_len, int *out_pos)
             }
             pos = ra->continuum->points[right].index;
         } else {
-            pos = (int)(((uint64_t)(ret ^ 0xffffffffU) * (uint64_t)ra->count) >> 32);
+            pos = (int)((uint64_t)(ret ^ 0xffffffff) * ra->count / 0xffffffff);
+            /* A hash of zero lands one past the last node */
+            if (pos == ra->count)
+                pos--;
         }
     } else {
         pos = ra_call_distributor(ra, key, key_len);

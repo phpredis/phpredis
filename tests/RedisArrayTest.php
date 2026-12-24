@@ -67,6 +67,28 @@ class Redis_Array_Test extends TestSuite
         $this->assertNotSerializable($this->ra);
     }
 
+    /* Changing where a key maps strands the data that is already stored. */
+    public function testKeyMappingIsStable() {
+        if (PHP_INT_SIZE != 8 || PHP_OS_FAMILY === 'Windows' || pack('S', 1) !== "\1\0")
+            $this->markTestSkipped('Expects a little-endian, 64 bit long');
+
+        $mappings = [
+            ['',       false, 'cacecacecabaddba'], ['',       true, 'dacddaaadaeedcce'],
+            ['md5',    false, 'edbbdddddbbbdded'], ['md5',    true, 'dedbdabdcaddebeb'],
+            ['sha256', false, 'dcabbdcaacbeaace'], ['sha256', true, 'aaecdeddacdccaab'],
+        ];
+
+        foreach ($mappings as [$algorithm, $consistent, $expected]) {
+            $ra = new RedisArray(['a:1', 'b:2', 'c:3', 'd:4', 'e:5'], [
+                'lazy_connect' => true, 'consistent' => $consistent, 'algorithm' => $algorithm,
+            ]);
+            $actual = '';
+            for ($i = 0; $i < strlen($expected); $i++)
+                $actual .= $ra->_target("key:$i")[0];
+            $this->assertEquals($expected, $actual, "algorithm=$algorithm");
+        }
+    }
+
     public function testMSet() {
         $class = $this->getRedisClass();
         // run mset
