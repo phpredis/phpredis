@@ -420,6 +420,7 @@ ra_make_array(HashTable *hosts, zval *z_fun, zval *z_dist, HashTable *hosts_prev
     ra->read_timeout = read_timeout;
     ra->continuum = NULL;
     ra->algorithm = NULL;
+    ra->replaced = NULL;
 
     if (ra_load_hosts(ra, hosts, user, pass, retry_interval, b_lazy_connect) == NULL || !ra->count) {
         for (i = 0; i < ra->count; ++i) {

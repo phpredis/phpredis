@@ -34,6 +34,7 @@ typedef struct RedisArray_ {
     double read_timeout;    /* socket read timeout */
     Continuum *continuum;
     struct RedisArray_ *prev;
+    struct RedisArray_ *replaced; /* what __construct() had set up before */
 } RedisArray;
 
 extern zend_class_entry *redis_array_ce;

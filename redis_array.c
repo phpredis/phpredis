@@ -92,10 +92,13 @@ void
 free_redis_array_object(zend_object *object)
 {
     redis_array_object *obj = PHPREDIS_GET_OBJECT(redis_array_object, object);
+    RedisArray *ra = obj->ra, *replaced;
 
-    if (obj->ra) {
-        if (obj->ra->prev) redis_array_free(obj->ra->prev);
-        redis_array_free(obj->ra);
+    while (ra) {
+        replaced = ra->replaced;
+        if (ra->prev) redis_array_free(ra->prev);
+        redis_array_free(ra);
+        ra = replaced;
     }
     zend_object_std_dtor(&obj->std);
 }
@@ -257,10 +260,9 @@ finish:
 
     if (ra) {
         obj = PHPREDIS_ZVAL_GET_OBJECT(redis_array_object, getThis());
-        if (obj->ra) {
-            if (obj->ra->prev) redis_array_free(obj->ra->prev);
-            redis_array_free(obj->ra);
-        }
+        /* We may be running in a callback of a method that is still using the
+         * old nodes, so keep them for as long as the object. */
+        ra->replaced = obj->ra;
         obj->ra = ra;
     }
 }

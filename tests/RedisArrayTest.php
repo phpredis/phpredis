@@ -67,6 +67,25 @@ class Redis_Array_Test extends TestSuite
         $this->assertNotSerializable($this->ra);
     }
 
+    public function testReconstructInCallback() {
+        $ra = null;
+        $calls = 0;
+        $hosts = $this->ra->_hosts();
+        $extract = function ($key) use (&$ra, &$calls, $hosts) {
+            if (++$calls == 2)
+                $ra->__construct($hosts, ['lazy_connect' => true]);
+            return $key;
+        };
+        $ra = new RedisArray($hosts, ['function' => $extract, 'lazy_connect' => true]);
+        try {
+            $ra->mget(['a', 'b', 'c', 'd']);
+        } catch (RedisException $ex) {
+            // The nodes may need a password
+        }
+        $this->assertEquals(4, $calls);
+        $this->assertNull($ra->_function());
+    }
+
     /* A key may only leave its old node once the new one has it. */
     public function testRehashKeepsKeyIfCopyFails() {
         $source = $this->ra->_hosts()[0];
