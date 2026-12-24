@@ -333,6 +333,11 @@ void redis_cmd_cat_double(RedisCmd *cmd, double dval) {
     int len;
 
     len = snprintf(buf, sizeof(buf), "%.17g", dval);
+    if (len < 0) {
+        len = 0;
+    } else if ((size_t)len >= sizeof(buf)) {
+        len = sizeof(buf) - 1;
+    }
 
     /* Legacy behavior locale fixup */
     if ((p = strchr(buf, ',')) != NULL)

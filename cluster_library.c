@@ -578,9 +578,58 @@ static void ht_free_slave(zval *data) {
     }
 }
 
+static int
+cluster_fmt_node_key(char *buf, size_t buf_size, const char *host, unsigned int port)
+{
+    int len = snprintf(buf, buf_size, "%s:%u", host, port);
+    if (len < 0 || (size_t)len >= buf_size) {
+        return -1;
+    }
+    return len;
+}
+
+static zend_bool
+cluster_parse_seed(const char *seed, size_t len, size_t *host_len, int *port)
+{
+    const char *sep, *port_str;
+    char *endptr;
+    long port_val;
+    size_t hlen;
+
+    if (len == 0 || memchr(seed, '\0', len) != NULL) {
+        return 0;
+    }
+
+    sep = strrchr(seed, ':');
+    if (sep == NULL || sep == seed) {
+        return 0;
+    }
+
+    hlen = sep - seed;
+    /* Reserve room for ":65535\0" inside 1024-byte node key buffers */
+    if (hlen >= 1000) {
+        return 0;
+    }
+
+    port_str = sep + 1;
+    if (*port_str < '0' || *port_str > '9') {
+        return 0;
+    }
+
+    errno = 0;
+    port_val = strtol(port_str, &endptr, 10);
+    if (errno != 0 || *endptr != '\0' || port_val <= 0 || port_val > 65535) {
+        return 0;
+    }
+
+    if (host_len) *host_len = hlen;
+    if (port) *port = port_val;
+    return 1;
+}
+
 /* Get the hash slot for a given key */
-unsigned short cluster_hash_key(const char *key, int len) {
-    int s, e;
+unsigned short cluster_hash_key(const char *key, size_t len) {
+    size_t s, e;
 
     // Find first occurrence of {, if any
     for (s = 0; s < len; s++) {
@@ -591,7 +640,7 @@ unsigned short cluster_hash_key(const char *key, int len) {
     if (s == len) return crc16(key, len) & REDIS_CLUSTER_MOD;
 
     // Found it, look for a tailing '}'
-    for (e =s + 1; e < len; e++) {
+    for (e = s + 1; e < len; e++) {
         if (key[e] == '}') break;
     }
 
@@ -621,8 +670,13 @@ long long mstime(void) {
 /* Hash a key from a ZVAL */
 unsigned short cluster_hash_key_zval(const zval *z_key) {
     const char *kptr;
-    char buf[255];
-    int klen;
+    char buf[512];
+    size_t klen;
+    int len;
+
+    while (Z_TYPE_P(z_key) == IS_REFERENCE) {
+        z_key = Z_REFVAL_P(z_key);
+    }
 
     // Switch based on ZVAL type
     switch(Z_TYPE_P(z_key)) {
@@ -631,11 +685,13 @@ unsigned short cluster_hash_key_zval(const zval *z_key) {
             klen = Z_STRLEN_P(z_key);
             break;
         case IS_LONG:
-            klen = snprintf(buf,sizeof(buf),ZEND_LONG_FMT,Z_LVAL_P(z_key));
+            len = snprintf(buf, sizeof(buf), ZEND_LONG_FMT, Z_LVAL_P(z_key));
+            klen = (len < 0) ? 0 : ((size_t)len >= sizeof(buf) ? sizeof(buf) - 1 : (size_t)len);
             kptr = buf;
             break;
         case IS_DOUBLE:
-            klen = snprintf(buf,sizeof(buf),"%f",Z_DVAL_P(z_key));
+            len = snprintf(buf, sizeof(buf), "%f", Z_DVAL_P(z_key));
+            klen = (len < 0) ? 0 : ((size_t)len >= sizeof(buf) ? sizeof(buf) - 1 : (size_t)len);
             kptr = buf;
             break;
         case IS_ARRAY:
@@ -817,8 +873,8 @@ static int cluster_map_slots(redisCluster *c, const clusterReply *r) {
         }
 
         // If the node is new, create and add to nodes.  Otherwise use it.
-        klen = snprintf(key, sizeof(key), "%s:%zu", host, port);
-        if (klen < 0 || klen >= sizeof(key)) {
+        klen = cluster_fmt_node_key(key, sizeof(key), host, port);
+        if (klen < 0) {
             return -1;
         }
 
@@ -884,7 +940,10 @@ static redisClusterNode *cluster_get_asking_node(redisCluster *c) {
     char key[1024];
 
     /* Hashed by host:port */
-    const int key_len = snprintf(key, sizeof(key), "%s:%u", c->redir_host, c->redir_port);
+    const int key_len = cluster_fmt_node_key(key, sizeof(key), c->redir_host, c->redir_port);
+    if (key_len < 0) {
+        return NULL;
+    }
 
     /* See if we've already attached to it */
     if ((pNode = zend_hash_str_find_ptr(c->nodes, key, key_len)) != NULL) {
@@ -903,7 +962,8 @@ static redisClusterNode *cluster_get_asking_node(redisCluster *c) {
 /* Get or create a node at the host:port we were asked to check, and return the
  * redis_sock for it. */
 static RedisSock *cluster_get_asking_sock(redisCluster *c) {
-    return cluster_get_asking_node(c)->sock;
+    redisClusterNode *node = cluster_get_asking_node(c);
+    return node ? node->sock : NULL;
 }
 
 /* Our context seeds will be a hash table with RedisSock* pointers */
@@ -1104,8 +1164,9 @@ void cluster_init_cache(redisCluster *c, const redisCachedCluster *cc) {
     RedisSock *sock;
     redisClusterNode *mnode, *slave;
     const redisCachedMaster *cm;
-    char key[HOST_NAME_MAX];
-    size_t keylen, i, j, s;
+    char key[1024];
+    int keylen;
+    size_t i, j, s;
     int *map;
 
     /* Randomize seeds */
@@ -1114,6 +1175,9 @@ void cluster_init_cache(redisCluster *c, const redisCachedCluster *cc) {
     fyshuffle(map, cc->count);
 
     /* Duplicate the hash key so we can invalidate when redirected */
+    if (c->cache_key) {
+        zend_string_release(c->cache_key);
+    }
     c->cache_key = zend_string_copy(cc->hash);
 
     /* Iterate over masters */
@@ -1122,7 +1186,10 @@ void cluster_init_cache(redisCluster *c, const redisCachedCluster *cc) {
         cm = &cc->master[map[i]];
 
         /* Hash our host and port */
-        keylen = snprintf(key, sizeof(key), "%s:%u", ZSTR_VAL(cm->host.addr), cm->host.port);
+        keylen = cluster_fmt_node_key(key, sizeof(key), ZSTR_VAL(cm->host.addr), cm->host.port);
+        if (keylen < 0) {
+            continue;
+        }
 
         /* Create socket */
         sock = redis_sock_create(REDIS_SOCK_CLUSTER, ZSTR_VAL(cm->host.addr),
@@ -1130,7 +1197,8 @@ void cluster_init_cache(redisCluster *c, const redisCachedCluster *cc) {
                                  c->flags->timeout, c->flags->read_timeout,
                                  c->flags->persistent, NULL, 0);
 
-        /* Stream context */
+        /* Credentials and stream context */
+        redis_sock_set_auth(sock, c->flags->user, c->flags->pass);
         redis_sock_set_context(sock, c->flags->context);
 
         /* Add to seed nodes */
@@ -1167,9 +1235,11 @@ PHP_REDIS_API void
 cluster_init_seeds(redisCluster *c, zend_string *const *seeds, uint32_t nseeds)
 {
     RedisSock *sock;
-    const char *seed, *sep;
+    const char *seed;
     char key[1024];
-    int key_len, i, *map;
+    size_t host_len;
+    int key_len, port, *map;
+    uint32_t i;
 
     /* Get a randomized order to hit our seeds */
     map = ecalloc(nseeds, sizeof(*map));
@@ -1179,12 +1249,13 @@ cluster_init_seeds(redisCluster *c, zend_string *const *seeds, uint32_t nseeds)
     for (i = 0; i < nseeds; i++) {
         seed = ZSTR_VAL(seeds[map[i]]);
 
-        sep = strrchr(seed, ':');
-        ZEND_ASSERT(sep != NULL);
+        if (!cluster_parse_seed(seed, ZSTR_LEN(seeds[map[i]]), &host_len, &port)) {
+            continue;
+        }
 
         // Allocate a structure for this seed
-        sock = redis_sock_create(REDIS_SOCK_CLUSTER, seed, sep - seed,
-                                 atoi(sep + 1), c->flags->timeout,
+        sock = redis_sock_create(REDIS_SOCK_CLUSTER, seed, host_len,
+                                 port, c->flags->timeout,
                                  c->flags->read_timeout,
                                  c->flags->persistent, NULL, 0);
 
@@ -1193,8 +1264,12 @@ cluster_init_seeds(redisCluster *c, zend_string *const *seeds, uint32_t nseeds)
         redis_sock_set_context(sock, c->flags->context);
 
         // Index this seed by host/port
-        key_len = snprintf(key, sizeof(key), "%s:%u", ZSTR_VAL(sock->host),
+        key_len = cluster_fmt_node_key(key, sizeof(key), ZSTR_VAL(sock->host),
             sock->port);
+        if (key_len < 0) {
+            redis_free_socket(sock);
+            continue;
+        }
 
         // Add to our seed HashTable
         zend_hash_str_update_ptr(c->seeds, key, key_len, sock);
@@ -1596,8 +1671,10 @@ static redisClusterNode *cluster_find_node(const redisCluster *c, const char *ho
                                            unsigned short port)
 {
     char key[1024];
-
-    const int key_len = snprintf(key,sizeof(key),"%s:%d", host, port);
+    const int key_len = cluster_fmt_node_key(key, sizeof(key), host, port);
+    if (key_len < 0) {
+        return NULL;
+    }
 
     return zend_hash_str_find_ptr(c->nodes, key, key_len);
 }
@@ -1607,7 +1684,7 @@ static redisClusterNode *cluster_find_node(const redisCluster *c, const char *ho
 static int cluster_update_slot(redisCluster *c) {
     redisClusterNode *node;
     char key[1024];
-    size_t klen;
+    int klen;
 
     /* Do we already have the new slot mapped */
     if (c->master[c->redir_slot]) {
@@ -1647,11 +1724,14 @@ static int cluster_update_slot(redisCluster *c) {
             } ZEND_HASH_FOREACH_END();
 
             /* Create our node */
+            klen = cluster_fmt_node_key(key, sizeof(key), c->redir_host, c->redir_port);
+            if (klen < 0) {
+                return FAILURE;
+            }
             node = cluster_node_create(c, c->redir_host, c->redir_host_len,
                 c->redir_port, c->redir_slot, 0);
 
             /* Our node is new, so keep track of it for cleanup */
-            klen = snprintf(key, sizeof(key), "%s:%d", c->redir_host, c->redir_port);
             zend_hash_str_update_ptr(c->nodes, key, klen, node);
 
             /* Now point our slot at the node */
@@ -1661,9 +1741,12 @@ static int cluster_update_slot(redisCluster *c) {
         /* Check to see if the ip and port are mapped */
         node = cluster_find_node(c, c->redir_host, c->redir_port);
         if (!node) {
+            klen = cluster_fmt_node_key(key, sizeof(key), c->redir_host, c->redir_port);
+            if (klen < 0) {
+                return FAILURE;
+            }
             node = cluster_node_create(c, c->redir_host, c->redir_host_len,
                 c->redir_port, c->redir_slot, 0);
-            klen = snprintf(key, sizeof(key), "%s:%d", c->redir_host, c->redir_port);
             zend_hash_str_update_ptr(c->nodes, key, klen, node);
         }
 
@@ -3460,7 +3543,7 @@ static zend_string **get_valid_seeds(HashTable *input, uint32_t *nseeds) {
         if (Z_TYPE_P(z_seed) != IS_STRING) {
             php_error_docref(NULL, E_WARNING, "Skipping non-string entry in seeds array");
             continue;
-        } else if (strrchr(Z_STRVAL_P(z_seed), ':') == NULL) {
+        } else if (!cluster_parse_seed(Z_STRVAL_P(z_seed), Z_STRLEN_P(z_seed), NULL, NULL)) {
             php_error_docref(NULL, E_WARNING,
                 "Seed '%s' not in host:port format, ignoring", Z_STRVAL_P(z_seed));
             continue;

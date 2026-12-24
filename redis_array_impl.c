@@ -329,28 +329,30 @@ ra_points_cmp(const void *v1, const void *v2)
 static Continuum *
 ra_make_continuum(zend_string **hosts, int nb_hosts)
 {
-    int i, j, k, len, idx = 0;
-    char host[HOST_NAME_MAX];
+    int i, j, k, suffix_len;
+    size_t idx = 0;
+    char suffix[16];
     unsigned char digest[16];
     PHP_MD5_CTX ctx;
     Continuum *c;
 
     c = ecalloc(1, sizeof(*c));
-    c->nb_points = nb_hosts * 160; /* 40 hashes, 4 numbers per hash = 160 points per server */
+    c->nb_points = (size_t)nb_hosts * 160; /* 40 hashes, 4 numbers per hash = 160 points per server */
     c->points = ecalloc(c->nb_points, sizeof(*c->points));
 
     for (i = 0; i < nb_hosts; ++i) {
         for (j = 0; j < 40; ++j) {
-            len = snprintf(host, sizeof(host), "%.*s-%u", (int)ZSTR_LEN(hosts[i]), ZSTR_VAL(hosts[i]), j);
+            suffix_len = snprintf(suffix, sizeof(suffix), "-%u", (unsigned int)j);
             PHP_MD5Init(&ctx);
-            PHP_MD5Update(&ctx, host, len);
+            PHP_MD5Update(&ctx, ZSTR_VAL(hosts[i]), ZSTR_LEN(hosts[i]));
+            PHP_MD5Update(&ctx, suffix, suffix_len);
             PHP_MD5Final(digest, &ctx);
             for (k = 0; k < 4; ++k) {
                 c->points[idx].index = i;
-                c->points[idx++].value = (digest[3 + k * 4] << 24)
-                    | (digest[2 + k * 4] << 16)
-                    | (digest[1 + k * 4] << 8)
-                    | (digest[k * 4]);
+                c->points[idx++].value = ((uint32_t)digest[3 + k * 4] << 24)
+                    | ((uint32_t)digest[2 + k * 4] << 16)
+                    | ((uint32_t)digest[1 + k * 4] << 8)
+                    | ((uint32_t)digest[k * 4]);
             }
         }
     }

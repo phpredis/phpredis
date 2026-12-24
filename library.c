@@ -3593,7 +3593,7 @@ static int redis_sock_connect_impl(RedisSock *redis_sock, zend_bool fresh)
 {
     struct timeval tv, *tv_ptr = NULL;
     zend_string *persistent_id = NULL, *estr = NULL;
-    char host[1024], scheme[8];
+    char host[1024], scheme[16];
     const char *pos, *address;
     const char *fmtstr = "%s://%s:%d";
     int host_len, usocket = 0, err = 0;
@@ -3609,10 +3609,21 @@ static int redis_sock_connect_impl(RedisSock *redis_sock, zend_bool fresh)
     }
 
     address = ZSTR_VAL(redis_sock->host);
+    if (memchr(address, '\0', ZSTR_LEN(redis_sock->host)) != NULL) {
+        redis_sock_set_err(redis_sock, ZEND_STRL("The hostname must not contain null bytes"));
+        return FAILURE;
+    }
+
     if ((pos = strstr(address, "://")) == NULL) {
         strcpy(scheme, redis_sock->context ? "ssl" : "tcp");
     } else {
-        snprintf(scheme, sizeof(scheme), "%.*s", (int)(pos - address), address);
+        size_t scheme_len = pos - address;
+        if (scheme_len == 0 || scheme_len >= sizeof(scheme)) {
+            redis_sock_set_err(redis_sock, ZEND_STRL("Invalid transport scheme"));
+            return FAILURE;
+        }
+        memcpy(scheme, address, scheme_len);
+        scheme[scheme_len] = '\0';
         address = pos + sizeof("://") - 1;
     }
     if (address[0] == '/' && redis_sock->port < 1) {
@@ -3630,6 +3641,11 @@ static int redis_sock_connect_impl(RedisSock *redis_sock, zend_bool fresh)
         }
 #endif
         host_len = snprintf(host, sizeof(host), fmtstr, scheme, address, redis_sock->port);
+    }
+
+    if (host_len < 0 || (size_t)host_len >= sizeof(host)) {
+        redis_sock_set_err(redis_sock, ZEND_STRL("Host address too long"));
+        return FAILURE;
     }
 
     if (redis_sock->persistent) {
@@ -3656,7 +3672,7 @@ static int redis_sock_connect_impl(RedisSock *redis_sock, zend_bool fresh)
             }
 
             gettimeofday(&tv, NULL);
-            persistent_id = strpprintf(0, "phpredis_%ld%ld:%llu", tv.tv_sec,
+            persistent_id = strpprintf(0, "phpredis_%lld%ld:%llu", (long long)tv.tv_sec,
                                        (long)tv.tv_usec, ++counter);
         } else {
             if (redis_sock->persistent_id) {

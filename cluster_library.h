@@ -362,7 +362,7 @@ void cluster_multi_fini(clusterMultiCmd *mc);
 
 /* Hash a key to it's slot, using the Redis Cluster hash algorithm */
 unsigned short cluster_hash_key_zval(const zval *key);
-unsigned short cluster_hash_key(const char *key, int len);
+unsigned short cluster_hash_key(const char *key, size_t len);
 unsigned short cluster_hash_key_zstr(const zend_string *key);
 
 /* Validate and sanitize cluster construction args */
