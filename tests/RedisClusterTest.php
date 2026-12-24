@@ -2037,6 +2037,35 @@ class Redis_Cluster_Test extends Redis_Test {
         $this->redis->setOption(Redis::OPT_NULL_MULTIBULK_AS_NULL, false);
     }
 
+    /* Each reply here is the first that its connection reads. */
+    public function testOptionsReachNewConnections() {
+        $connect = function () {
+            $client = $this->newInstance();
+            $client->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_PHP);
+            $client->setOption(Redis::OPT_PACK_IGNORE_NUMBERS, true);
+            return $client;
+        };
+
+        $this->redis->del('{opt}list', '{opt}stream');
+
+        $client = $connect();
+        $client->rPush('{opt}list', ['a'], ['b'], 42);
+        $this->assertEquals([['a'], ['b'], 42], $connect()->lRange('{opt}list', 0, -1));
+
+        if ($this->minVersionCheck('7.0.0')) {
+            $this->assertEquals(['{opt}list', [['a'], ['b']]],
+                                $connect()->lmpop(['{opt}list'], 'LEFT', 2));
+        }
+
+        $id = $client->xAdd('{opt}stream', '*', ['field' => ['a']]);
+        $client->xGroup('CREATE', '{opt}stream', 'group', '0');
+        $client->xReadGroup('group', 'consumer1', ['{opt}stream' => '>']);
+        $this->assertEquals([$id => ['field' => ['a']]],
+                            $connect()->xClaim('{opt}stream', 'group', 'consumer2', 0, [$id]));
+
+        $this->redis->del('{opt}list', '{opt}stream');
+    }
+
     public function testWaitInvalidNode() {
         $this->assertFalse(@$this->redis->wait([], 0, 0));
         $this->assertFalse(@$this->redis->waitaof([], 0, 0, 0));

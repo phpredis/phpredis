@@ -1470,6 +1470,12 @@ static int cluster_check_response(redisCluster *c, REDIS_REPLY_TYPE *reply_type)
     cluster_clear_error(c);
     cluster_clear_reply(c);
 
+    /* Options are set on the cluster but replies are read by its nodes */
+    c->cmd_sock->serializer = c->flags->serializer;
+    c->cmd_sock->compression = c->flags->compression;
+    c->cmd_sock->pack_ignore_numbers = c->flags->pack_ignore_numbers;
+    c->cmd_sock->null_mbulk_as_null = c->flags->null_mbulk_as_null;
+
     if (-1 == redis_check_eof(c->cmd_sock, 1, 1) ||
        EOF == (*reply_type = redis_sock_getc(c->cmd_sock)) ||
        !cluster_is_reply_type(*reply_type))
@@ -2226,7 +2232,6 @@ cluster_lpos_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c, RedisCmdCtx ctx
 {
     zval zret = {0};
 
-    c->cmd_sock->null_mbulk_as_null = c->flags->null_mbulk_as_null;
     if (redis_read_lpos_response(&zret, c->cmd_sock, c->reply_type,
                                  c->reply_len, ctx) < 0)
     {
@@ -2245,7 +2250,6 @@ cluster_geosearch_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                        RedisCmdCtx ctx) {
     zval zret = {0};
 
-    c->cmd_sock->null_mbulk_as_null = c->flags->null_mbulk_as_null;
     if (c->reply_type != TYPE_MULTIBULK) {
         cluster_discard_unexpected_reply(c);
         ZVAL_FALSE(&zret);
@@ -2842,10 +2846,6 @@ cluster_gen_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         if (init_array)
             array_init(&z_result);
 
-        /* Push serialization settings from the cluster into our socket */
-        c->cmd_sock->serializer = c->flags->serializer;
-        c->cmd_sock->compression = c->flags->compression;
-
         /* Call our specified callback */
         if (cb(c->cmd_sock, &z_result, c->reply_len, ctx) == FAILURE) {
             zval_ptr_dtor_nogc(&z_result);
@@ -3001,9 +3001,6 @@ cluster_xrange_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
 
     array_init(&z_messages);
 
-    c->cmd_sock->serializer = c->flags->serializer;
-    c->cmd_sock->compression = c->flags->compression;
-
     if (c->reply_len > 0 &&
         redis_read_stream_messages(c->cmd_sock, c->reply_len, &z_messages) < 0)
     {
@@ -3029,9 +3026,6 @@ cluster_xread_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         cluster_discard_unexpected_reply(c);
         CLUSTER_RETURN_FALSE(c);
     }
-
-    c->cmd_sock->serializer = c->flags->serializer;
-    c->cmd_sock->compression = c->flags->compression;
 
     if (c->reply_len == -1 && c->flags->null_mbulk_as_null) {
         ZVAL_NULL(&z_streams);
@@ -3238,7 +3232,6 @@ cluster_mpop_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c, RedisCmdCtx ctx
         CLUSTER_RETURN_FALSE(c);
     }
 
-    c->cmd_sock->null_mbulk_as_null = c->flags->null_mbulk_as_null;
     if (redis_read_mpop_response(c->cmd_sock, &z_ret, c->reply_len, ctx) == FAILURE) {
         CLUSTER_RETURN_FALSE(c);
     }
@@ -3374,14 +3367,13 @@ cluster_mbulk_mget_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
 
     /* Protect against an invalid response type, -1 response length, and failure
      * to consume the responses. */
-    c->cmd_sock->serializer = c->flags->serializer;
-    c->cmd_sock->compression = c->flags->compression;
     const short fail = c->reply_type != TYPE_MULTIBULK || c->reply_len == -1 ||
         mbulk_resp_loop(c->cmd_sock, z_multi, c->reply_len, redis_empty_ctx) == FAILURE;
 
     // If we had a failure, pad results with FALSE to indicate failure.  Non
     // existent keys (e.g. for MGET will come back as NULL)
     if (fail) {
+        cluster_discard_unexpected_reply(c);
         while (mctx->count--) {
             add_next_index_bool(z_multi, 0);
         }
