@@ -171,6 +171,11 @@ redis_send_discard(RedisSock *redis_sock)
     char *resp;
     int resp_len, result = FAILURE;
 
+    /* EXEC has already been sent if we are reading the replies to it */
+    if (redis_sock->reply_pending) {
+        return FAILURE;
+    }
+
     /* send our DISCARD command */
     if (redis_sock_write(redis_sock, ZEND_STRL(RESP_DISCARD_CMD)) >= 0 &&
        (resp = redis_sock_read(redis_sock,&resp_len)) != NULL)
@@ -1556,6 +1561,7 @@ static int
 read_multi_reply_items(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
                        zval *z_tab, fold_item *items, size_t count)
 {
+    zend_bool pending;
     fold_item *fi;
     uint8_t flags;
     size_t i;
@@ -1568,7 +1574,9 @@ read_multi_reply_items(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 
             redis_sock->flags = fi->flags;
             /* A disconnect can reset mode and put a deferred result in return_value. */
+            pending = redis_sock_hold_reply(redis_sock, i + 1 < count);
             fi->fun(execute_data, &z_ret, redis_sock, z_tab, fi->ctx);
+            redis_sock_unhold_reply(redis_sock, pending);
             zval_ptr_dtor(&z_ret);
             redis_sock->flags = flags;
             /* A reset disconnect abandons the rest of the replies. */

@@ -304,6 +304,24 @@ static inline zend_bool redis_sock_read_failed(const RedisSock *redis_sock) {
            redis_sock->status == REDIS_SOCK_STATUS_FAILED;
 }
 
+/* Unserializing an element can run code that sends a command on the same
+ * connection, which would then read the elements after it as its own reply.
+ * Wrap it in these calls, where more is whether any of the reply is left. */
+static inline zend_bool redis_sock_hold_reply(RedisSock *redis_sock, zend_bool more) {
+    const zend_bool pending = redis_sock->reply_pending;
+
+    redis_sock->reply_pending = pending || more;
+
+    return pending;
+}
+
+static inline void redis_sock_unhold_reply(RedisSock *redis_sock, zend_bool pending) {
+    redis_sock->reply_pending = pending;
+}
+
+PHP_REDIS_API zend_bool redis_sock_reject_pending(const RedisSock *redis_sock,
+                                                  zend_class_entry *ce);
+
 /* Call this on giving up part way through a reply.  What is left of it would
  * otherwise be read as the reply to the next command. */
 static inline void redis_sock_abandon_reply(RedisSock *redis_sock) {

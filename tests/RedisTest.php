@@ -9194,6 +9194,63 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    /* A command sent half way through a reply would read the rest of it. */
+    public function testCommandWhileUnserializing() {
+        require_once __DIR__ . '/SerializationHelpers.php';
+
+        $value = new WakeupCallbackValue(1);
+        $client = $this->newInstance();
+        $client->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_PHP);
+        $client->del('{wakeup}list', '{wakeup}hash');
+        $client->set('{wakeup}key', 'value');
+        $client->set('{wakeup}object', $value);
+        $client->rPush('{wakeup}list', $value, 'second', 'third');
+        $client->hMset('{wakeup}hash', ['a' => $value, 'b' => 'second']);
+
+        $nested = null;
+        $callback = function () use ($client, &$nested) {
+            $nested = null;
+            try {
+                $nested = $client->get('{wakeup}key');
+            } catch (Exception $ex) {
+                $nested = $ex;
+            }
+        };
+
+        $commands = [
+            ['lRange', '{wakeup}list', 0, -1],
+            ['hGetAll', '{wakeup}hash'],
+            ['hMget', '{wakeup}hash', ['a', 'b']],
+            ['mget', ['{wakeup}object', '{wakeup}key']],
+        ];
+        foreach ($commands as $command) {
+            $method = array_shift($command);
+            $expected = serialize($client->$method(...$command));
+            WakeupCallbackValue::$callback = $callback;
+            $this->assertEquals($expected, serialize($client->$method(...$command)));
+            $this->assertTrue($nested instanceof Exception);
+            $this->assertEquals('value', $client->get('{wakeup}key'));
+        }
+
+        /* There is nothing left to read by the time these are unserialized */
+        $commands = [['get', '{wakeup}object'], ['mget', ['{wakeup}object']], ['lRange', '{wakeup}list', 0, 0]];
+        foreach ($commands as $command) {
+            $method = array_shift($command);
+            $expected = serialize($client->$method(...$command));
+            WakeupCallbackValue::$callback = $callback;
+            $this->assertEquals($expected, serialize($client->$method(...$command)));
+            $this->assertEquals('value', $nested);
+        }
+
+        /* Nor can the replies of a transaction be mixed up */
+        WakeupCallbackValue::$callback = $callback;
+        $result = $client->multi()->get('{wakeup}object')->get('{wakeup}key')->exec();
+        $this->assertTrue($nested instanceof Exception);
+        $this->assertEquals('value', $result[1]);
+
+        $client->del('{wakeup}key', '{wakeup}object', '{wakeup}list', '{wakeup}hash');
+    }
+
     /* The reply being read must still go to the command that asked for it. */
     public function testMultiWhileUnserializing() {
         require_once __DIR__ . '/SerializationHelpers.php';

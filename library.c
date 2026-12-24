@@ -2505,7 +2505,8 @@ redis_command_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 PHP_REDIS_API int
 redis_read_stream_messages(RedisSock *redis_sock, int count, zval *z_ret) {
     zval z_message;
-    int i, mhdr, fields;
+    int i, res, mhdr, fields;
+    zend_bool pending;
     char *id = NULL;
     int idlen;
 
@@ -2529,7 +2530,10 @@ redis_read_stream_messages(RedisSock *redis_sock, int count, zval *z_ret) {
             add_assoc_null_ex(z_ret, id, idlen);
         } else {
             redis_array_init_reply(&z_message, fields);
-            if (redis_mbulk_reply_loop(redis_sock, &z_message, fields, UNSERIALIZE_VALS) < 0) {
+            pending = redis_sock_hold_reply(redis_sock, i + 1 < count);
+            res = redis_mbulk_reply_loop(redis_sock, &z_message, fields, UNSERIALIZE_VALS);
+            redis_sock_unhold_reply(redis_sock, pending);
+            if (res < 0) {
                 zval_ptr_dtor_nogc(&z_message);
                 efree(id);
                 return -1;
@@ -2574,7 +2578,8 @@ redis_read_stream_messages_multi(RedisSock *redis_sock, int count,
                                  zval *z_streams)
 {
     zval z_messages;
-    int i, shdr, messages;
+    int i, res, shdr, messages;
+    zend_bool pending;
     char *id = NULL;
     int idlen;
 
@@ -2592,7 +2597,10 @@ redis_read_stream_messages_multi(RedisSock *redis_sock, int count,
 
         redis_array_init_reply(&z_messages, messages);
 
-        if (redis_read_stream_messages(redis_sock, messages, &z_messages) < 0)
+        pending = redis_sock_hold_reply(redis_sock, i + 1 < count);
+        res = redis_read_stream_messages(redis_sock, messages, &z_messages);
+        redis_sock_unhold_reply(redis_sock, pending);
+        if (res < 0)
             goto failure;
 
         add_assoc_zval_ex(z_streams, id, idlen, &z_messages);
@@ -2640,7 +2648,8 @@ redis_read_xclaim_ids(RedisSock *redis_sock, int count, zval *rv) {
     zval z_msg;
     REDIS_REPLY_TYPE type;
     char *id = NULL;
-    int i, fields, idlen;
+    int i, res, fields, idlen;
+    zend_bool pending;
     long long li;
 
     for (i = 0; i < count; i++) {
@@ -2671,7 +2680,10 @@ redis_read_xclaim_ids(RedisSock *redis_sock, int count, zval *rv) {
 
             redis_array_init_reply(&z_msg, fields);
 
-            if (redis_mbulk_reply_loop(redis_sock, &z_msg, fields, UNSERIALIZE_VALS) < 0) {
+            pending = redis_sock_hold_reply(redis_sock, i + 1 < count);
+            res = redis_mbulk_reply_loop(redis_sock, &z_msg, fields, UNSERIALIZE_VALS);
+            redis_sock_unhold_reply(redis_sock, pending);
+            if (res < 0) {
                 zval_ptr_dtor_nogc(&z_msg);
                 efree(id);
                 return -1;
@@ -2694,7 +2706,8 @@ redis_read_xclaim_reply(RedisSock *redis_sock, int count, int is_xautoclaim,
     zval z_msgs = {0};
     char *id = NULL;
     long long id_len = 0;
-    int messages = 0;
+    int res, messages = 0;
+    zend_bool pending;
 
     if (is_xautoclaim && (count != 2 && count != 3)) {
         if (count > 0) redis_sock_abandon_reply(redis_sock);
@@ -2718,7 +2731,10 @@ redis_read_xclaim_reply(RedisSock *redis_sock, int count, int is_xautoclaim,
 
     redis_array_init_reply(&z_msgs, messages);
 
-    if (redis_read_xclaim_ids(redis_sock, messages, &z_msgs) < 0)
+    pending = redis_sock_hold_reply(redis_sock, is_xautoclaim && count == 3);
+    res = redis_read_xclaim_ids(redis_sock, messages, &z_msgs);
+    redis_sock_unhold_reply(redis_sock, pending);
+    if (res < 0)
         goto failure;
 
     /* If XAUTOCLAIM we now need to consume the final array of message IDs */
@@ -4130,7 +4146,7 @@ redis_sock_disconnect(RedisSock *redis_sock, int force, int is_reset_mode)
             if (zend_ini_long_literal("redis.pconnect.pooling_enabled")) {
                 p = redis_sock_get_connection_pool(redis_sock);
             }
-            if (force || !redis_sock_is_atomic(redis_sock)) {
+            if (force || redis_sock->reply_pending || !redis_sock_is_atomic(redis_sock)) {
                 php_stream_pclose(redis_sock->stream);
                 if (p) p->nb_active--;
             } else if (p) {
@@ -4150,6 +4166,7 @@ redis_sock_disconnect(RedisSock *redis_sock, int force, int is_reset_mode)
     }
     redis_sock->status = REDIS_SOCK_STATUS_DISCONNECTED;
     redis_sock->watching = 0;
+    redis_sock->reply_pending = 0;
 
     /* READONLY lives on the server, so it cannot survive the stream */
     redis_sock->readonly = 0;
@@ -4441,6 +4458,7 @@ redis_mbulk_reply_loop(RedisSock *redis_sock, zval *z_tab, int count,
     REDIS_REPLY_TYPE reply_type;
     zval z_value;
     zend_string *zstr;
+    zend_bool pending;
     int i, len;
 
     for (i = 0; i < count; ++i) {
@@ -4462,7 +4480,9 @@ redis_mbulk_reply_loop(RedisSock *redis_sock, zval *z_tab, int count,
         );
 
         if (unwrap && reply_type == TYPE_BULK) {
+            pending = redis_sock_hold_reply(redis_sock, i + 1 < count);
             redis_unpack_zstr(redis_sock, zstr, &z_value);
+            redis_sock_unhold_reply(redis_sock, pending);
         } else {
             ZVAL_STR(&z_value, zstr);
         }
@@ -4559,14 +4579,18 @@ redis_mbulk_reply_assoc(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     }
 
     zval z_multi_result, zunpacked = {0};
+    zend_bool pending;
 
     GC_ADDREF(htctx);
 
     ZEND_HASH_FOREACH_VAL(htctx, zfield) {
         rresp = redis_sock_read(redis_sock, &len);
+        numElems--;
 
         if (rresp != NULL) {
+            pending = redis_sock_hold_reply(redis_sock, numElems > 0);
             redis_unpack(redis_sock, rresp, len, &zunpacked);
+            redis_sock_unhold_reply(redis_sock, pending);
             efree(rresp);
         } else if (redis_sock_read_failed(redis_sock)) {
             zend_array_release(htctx);
@@ -4588,10 +4612,24 @@ redis_mbulk_reply_assoc(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 /**
  * redis_sock_write
  */
+/* Throw and return true if we're part way through reading a reply */
+PHP_REDIS_API zend_bool
+redis_sock_reject_pending(const RedisSock *redis_sock, zend_class_entry *ce)
+{
+    if (EXPECTED(!redis_sock->reply_pending)) {
+        return 0;
+    }
+
+    zend_throw_exception(ce,
+        "Can't send a command while the reply to another is being read", 0);
+
+    return 1;
+}
+
 PHP_REDIS_API int
 redis_sock_write(RedisSock *redis_sock, const char *cmd, size_t sz)
 {
-    if (sz > SSIZE_MAX) {
+    if (sz > SSIZE_MAX || redis_sock_reject_pending(redis_sock, redis_exception_ce)) {
         return -1;
     }
 

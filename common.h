@@ -297,6 +297,7 @@ typedef struct {
     size_t              txBytes;
     size_t              rxBytes;
     uint8_t             flags;
+    zend_bool           reply_pending; /* see redis_sock_hold_reply() */
 } RedisSock;
 /* }}} */
 

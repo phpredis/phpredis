@@ -385,7 +385,8 @@ cluster_write_payload(RedisSock *redis_sock, const char *buf, size_t len)
 static zend_always_inline zend_bool
 cluster_send_payload(RedisSock *redis_sock, const char *buf, size_t len)
 {
-    return cluster_sock_live(redis_sock) &&
+    return !redis_sock->reply_pending &&
+           cluster_sock_live(redis_sock) &&
            cluster_write_payload(redis_sock, buf, len);
 }
 
@@ -1916,6 +1917,9 @@ cluster_send_slot(redisCluster *c, short slot, const char *cmd, size_t cmd_len,
     /* Point our cluster to this slot and it's socket */
     c->cmd_slot = slot;
     c->cmd_sock = cluster_slot_master_sock(c, slot);
+    if (redis_sock_reject_pending(c->cmd_sock, redis_cluster_exception_ce)) {
+        return -1;
+    }
 
     /* Enable multi mode on this slot if we've been directed to but haven't
      * send it to this node yet */
@@ -1969,6 +1973,9 @@ PHP_REDIS_API short cluster_send_command(redisCluster *c, short slot, const char
      * a different slot due to no nodes serving this slot being reachable. */
     c->cmd_slot = slot;
     c->cmd_sock = cluster_slot_master_sock(c, slot);
+    if (redis_sock_reject_pending(c->cmd_sock, redis_cluster_exception_ce)) {
+        return -1;
+    }
 
     /* Get the current time in milliseconds to handle any timeout */
     const long long msstart = c->waitms ? mstime() : 0;
@@ -3335,6 +3342,8 @@ PHP_REDIS_API void cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS,
 {
     zval *multi_resp = &c->multi_resp;
     const uint8_t flags = c->flags->flags;
+    RedisSock *redis_sock;
+    zend_bool pending;
 
     array_init(multi_resp);
     while (fi) {
@@ -3354,7 +3363,12 @@ PHP_REDIS_API void cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS,
             }
 
             c->flags->flags = fi->flags;
+            redis_sock = c->cmd_sock;
+            redis_sock_addref(redis_sock);
+            pending = redis_sock_hold_reply(redis_sock, fi->next != NULL);
             cluster_process_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, fi->callback, fi->ctx);
+            redis_sock_unhold_reply(redis_sock, pending);
+            redis_sock_release(redis_sock);
             c->flags->flags = flags;
 
             /* The handler ran code that ended our transaction */
@@ -3627,7 +3641,9 @@ static int mbulk_resp_loop(RedisSock *redis_sock, zval *z_result,
 
         if (line != NULL) {
             zval z_unpacked;
+            const zend_bool pending = redis_sock_hold_reply(redis_sock, count > 0);
             redis_unpack_zstr(redis_sock, line, &z_unpacked);
+            redis_sock_unhold_reply(redis_sock, pending);
             add_next_index_zval(z_result, &z_unpacked);
         } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
@@ -3670,7 +3686,9 @@ static int mbulk_resp_loop_zipstr(RedisSock *redis_sock, zval *z_result,
         } else {
             /* Attempt unpacking */
             zval z_unpacked;
+            const zend_bool pending = redis_sock_hold_reply(redis_sock, count > 0);
             redis_unpack(redis_sock, line, line_len, &z_unpacked);
+            redis_sock_unhold_reply(redis_sock, pending);
             ZEND_ASSERT(key != NULL);
             add_assoc_zval_ex(z_result, key, key_len, &z_unpacked);
 
@@ -3707,6 +3725,7 @@ static int mbulk_resp_loop_zipdbl(RedisSock *redis_sock, zval *z_result,
             } else {
                 if (key != NULL) {
                     zval zv, *z = &zv;
+                    const zend_bool pending = redis_sock_hold_reply(redis_sock, count > 0);
                     redis_unpack(redis_sock, key, key_len, z);
                     zend_string *tmp;
                     const zend_string *zstr = zval_get_tmp_string(z, &tmp);
@@ -3714,6 +3733,7 @@ static int mbulk_resp_loop_zipdbl(RedisSock *redis_sock, zval *z_result,
                                         zend_strtod(line, NULL));
                     zend_tmp_string_release(tmp);
                     zval_ptr_dtor_nogc(z);
+                    redis_sock_unhold_reply(redis_sock, pending);
 
                     efree(key);
                     key = NULL;
@@ -3754,8 +3774,11 @@ static int mbulk_resp_loop_assoc(RedisSock *redis_sock, zval *z_result,
 
     ZEND_HASH_FOREACH_VAL(htctx, zfield) {
         line = redis_sock_read(redis_sock, &line_len);
+        count--;
         if (line != NULL) {
+            const zend_bool pending = redis_sock_hold_reply(redis_sock, count > 0);
             redis_unpack(redis_sock, line, line_len, &z_unpacked);
+            redis_sock_unhold_reply(redis_sock, pending);
             efree(line);
         } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
