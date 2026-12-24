@@ -1385,6 +1385,16 @@ PHP_REDIS_API void cluster_disconnect(redisCluster *c, int force) {
     } ZEND_HASH_FOREACH_END();
 }
 
+/* Close every connection in the current transaction. Once EXEC has been sent,
+ * any of them may still have replies that the next command would read. */
+PHP_REDIS_API void cluster_disconnect_multi(const redisCluster *c) {
+    const clusterFoldItem *fi;
+
+    for (fi = c->multi_head; fi; fi = fi->next) {
+        redis_sock_disconnect(cluster_slot_master_sock(c, fi->slot), 1, 1);
+    }
+}
+
 /* Give every seed and node our read timeout, applying it at once to the ones
  * that are connected, as Redis::setOption() does for its stream.  c->waitms
  * keeps its value: for a negative read timeout the constructor's formula gives
@@ -3039,6 +3049,7 @@ PHP_REDIS_API void cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS,
             c->cmd_sock = cluster_slot_master_sock(c, fi->slot);
 
             if (cluster_check_response(c, &c->reply_type) < 0) {
+                cluster_disconnect_multi(c);
                 zval_ptr_dtor_nogc(multi_resp);
                 RETURN_FALSE;
             }

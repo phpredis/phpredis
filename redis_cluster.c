@@ -2351,6 +2351,7 @@ PHP_METHOD(RedisCluster, exec) {
     while (fi) {
         if (cluster_slot_master_sock(c, fi->slot)->mode == MULTI) {
             if ( cluster_send_exec(c, fi->slot) < 0) {
+                cluster_disconnect_multi(c);
                 cluster_abort_exec(c);
                 CLUSTER_THROW_EXCEPTION("Error processing EXEC across the cluster", 0);
 
