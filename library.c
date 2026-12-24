@@ -5186,6 +5186,10 @@ redis_unserialize(const RedisSock *redis_sock, const char *val, size_t val_len,
     php_unserialize_data_t var_hash;
     int ret = 0;
 
+    /* Serializers destroy what they have built so far on failing, which must
+     * not be whatever our caller's zval happened to contain. */
+    ZVAL_UNDEF(z_ret);
+
     switch(redis_sock->serializer) {
         case REDIS_SERIALIZER_NONE:
             /* Nothing to do */
@@ -5194,7 +5198,6 @@ redis_unserialize(const RedisSock *redis_sock, const char *val, size_t val_len,
             PHP_VAR_UNSERIALIZE_INIT(var_hash);
 
             /* A failed parse can leave a partially built value behind */
-            ZVAL_UNDEF(z_ret);
             ret = php_var_unserialize(z_ret, (const unsigned char **)&val,
                                       (const unsigned char *)val + val_len,
                                        &var_hash);

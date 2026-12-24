@@ -9194,6 +9194,32 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    /* Serializers clean up on failure, which used to free whatever the reply
+     * was going to overwrite. */
+    public function testTruncatedSerializedValues() {
+        $held = [new stdClass()];
+        foreach ($this->getSerializers() as $serializer) {
+            $client = $this->newInstance();
+            foreach (["\xd9\x20x", "\xda", "\x92", "\x81\xa1", 'a:2:{i:0;a:1:{', "\0\0\0\2\x14\2", '[1,'] as $raw) {
+                $client->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_NONE);
+                $client->set('{truncated}key', $raw);
+                $client->setOption(Redis::OPT_SERIALIZER, $serializer);
+
+                for ($i = 0; $i < 5; $i++) {
+                    try {
+                        $temporary = [$held, [$i]];
+                        @$client->_unserialize($raw);
+                    } catch (Exception $ex) {
+                    }
+                    @$client->get('{truncated}key');
+                    @$client->mget(['{truncated}key', '{truncated}key']);
+                }
+            }
+            $client->del('{truncated}key');
+        }
+        $this->assertTrue($held[0] instanceof stdClass);
+    }
+
     /* Start over with a new connection, as if $client had just been created. */
     protected function reconstruct($client) {
         $client->__construct();
