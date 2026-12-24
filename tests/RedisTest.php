@@ -4773,6 +4773,94 @@ class Redis_Test extends TestSuite {
         $redis->close();
     }
 
+    /* A subscribed connection can hold the next message when the callback
+       calls unsubscribe() or subscribe().  The call reads on to its own
+       confirmation, and the loop delivers the message afterwards. */
+    public function testSubscribeCallbackReadsPastMessages() {
+        $class = $this->getRedisClass();
+        if ( ! is_a($class, Redis::class, true))
+            $this->markTestSkipped('Exercises the Redis subscribe loop');
+
+        $reply = function (...$parts) {
+            $out = '*' . count($parts) . "\r\n";
+            foreach ($parts as $part)
+                $out .= is_int($part) ? ":$part\r\n" : '$' . strlen($part) . "\r\n$part\r\n";
+            return $out;
+        };
+        $echo = "$7\r\nin step\r\n";
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        list($host, $port) = explode(':', stream_socket_get_name($server, false));
+
+        /* What the server has sent by the time the first callback runs */
+        $connect = function ($wire) use ($class, $server, $host, $port, &$peers) {
+            $redis = new $class();
+            $this->assertTrue($redis->connect($host, (int)$port, 1, NULL, 0, 1));
+            $peer = stream_socket_accept($server, 1);
+            $this->assertTrue(is_resource($peer));
+            $this->assertEquals(strlen($wire), fwrite($peer, $wire));
+            $peers[] = $peer;
+            return $redis;
+        };
+
+        try {
+            /* unsubscribe() with a message in front of its confirmation */
+            $seen = [];
+            $redis = $connect(
+                $reply('subscribe', 'ch', 1) . $reply('message', 'ch', 'm1') .
+                $reply('message', 'ch', 'm2') . $reply('unsubscribe', 'ch', 0) . $echo
+            );
+            $this->assertTrue($redis->subscribe(['ch'], function ($redis, $channel, $message) use (&$seen) {
+                $seen[] = "$channel $message";
+                $this->assertEquals(['ch' => true], $redis->unsubscribe(['ch']));
+            }));
+            $this->assertEquals(['ch m1'], $seen);
+            $this->assertEquals('in step', $redis->echo('in step'));
+            $redis->close();
+
+            /* One of two channels is left: the other one's message is kept */
+            $seen = [];
+            $redis = $connect(
+                $reply('subscribe', 'a', 1) . $reply('subscribe', 'b', 2) .
+                $reply('message', 'a', 'm1') . $reply('message', 'a', 'm2') .
+                $reply('message', 'b', 'n1') . $reply('unsubscribe', 'a', 1) .
+                $reply('unsubscribe', 'b', 0) . $echo
+            );
+            $this->assertTrue($redis->subscribe(['a', 'b'], function ($redis, $channel, $message) use (&$seen) {
+                $seen[] = "$channel $message";
+                $this->assertEquals([$channel => true], $redis->unsubscribe([$channel]));
+            }));
+            $this->assertEquals(['a m1', 'b n1'], $seen);
+            $this->assertEquals('in step', $redis->echo('in step'));
+            $redis->close();
+
+            /* subscribe() to another channel with a message in front */
+            $seen = [];
+            $redis = $connect(
+                $reply('subscribe', 'c1', 1) . $reply('message', 'c1', 'm1') .
+                $reply('message', 'c1', 'm2') . $reply('subscribe', 'c2', 2) .
+                $reply('message', 'c2', 'n1') . $reply('unsubscribe', 'c1', 1) .
+                $reply('unsubscribe', 'c2', 0) . $echo
+            );
+            $callback = function ($redis, $channel, $message) use (&$seen, &$callback) {
+                $seen[] = "$channel $message";
+                if ($message === 'm1')
+                    $this->assertTrue($redis->subscribe(['c2'], $callback));
+                if ($message === 'n1')
+                    $this->assertEquals(['c1' => true, 'c2' => true], $redis->unsubscribe(['c1', 'c2']));
+            };
+            $this->assertTrue($redis->subscribe(['c1'], $callback));
+            $this->assertEquals(['c1 m1', 'c1 m2', 'c2 n1'], $seen);
+            $this->assertEquals('in step', $redis->echo('in step'));
+            $redis->close();
+        } finally {
+            foreach ($peers ?? [] as $peer)
+                fclose($peer);
+            fclose($server);
+        }
+    }
+
     public function testDeferredReplyDisconnectCleanup() {
         $class = $this->getRedisClass();
         if ( ! is_a($class, Redis::class, true))

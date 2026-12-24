@@ -273,6 +273,7 @@ typedef struct {
     zend_bool           watching;
     zend_string         *persistent_id;
     HashTable           *subs[REDIS_SUBS_BUCKETS];
+    HashTable           *sub_pending;
     redis_serializer    serializer;
     zend_bool           pack_ignore_numbers;
     int                 compression;
