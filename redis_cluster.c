@@ -1866,25 +1866,13 @@ PHP_METHOD(RedisCluster, zremrangebylex) {
 
 /* {{{ proto array RedisCluster::zpopmax(string key) */
 PHP_METHOD(RedisCluster, zpopmax) {
-    if (ZEND_NUM_ARGS() == 1) {
-        CLUSTER_PROCESS_KW_CMD("ZPOPMAX", redis_key_cmd, cluster_mbulk_zipdbl_resp, 0);
-    } else if (ZEND_NUM_ARGS() == 2) {
-        CLUSTER_PROCESS_KW_CMD("ZPOPMAX", redis_key_long_cmd, cluster_mbulk_zipdbl_resp, 0);
-    } else {
-        zend_wrong_param_count();
-    }
+    CLUSTER_PROCESS_KW_CMD("ZPOPMAX", redis_zpop_cmd, cluster_mbulk_zipdbl_resp, 0);
 }
 /* }}} */
 
 /* {{{ proto array RedisCluster::zpopmin(string key) */
 PHP_METHOD(RedisCluster, zpopmin) {
-    if (ZEND_NUM_ARGS() == 1) {
-        CLUSTER_PROCESS_KW_CMD("ZPOPMIN", redis_key_cmd, cluster_mbulk_zipdbl_resp, 0);
-    } else if (ZEND_NUM_ARGS() == 2) {
-        CLUSTER_PROCESS_KW_CMD("ZPOPMIN", redis_key_long_cmd, cluster_mbulk_zipdbl_resp, 0);
-    } else {
-        zend_wrong_param_count();
-    }
+    CLUSTER_PROCESS_KW_CMD("ZPOPMIN", redis_zpop_cmd, cluster_mbulk_zipdbl_resp, 0);
 }
 /* }}} */
 
@@ -2980,7 +2968,7 @@ PHP_METHOD(RedisCluster, client) {
         Z_PARAM_ZVAL(z_node)
         Z_PARAM_STR(op)
         Z_PARAM_OPTIONAL
-        Z_PARAM_STR(arg)
+        Z_PARAM_STR_OR_NULL(arg)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     /* Make sure we can properly resolve the slot */
