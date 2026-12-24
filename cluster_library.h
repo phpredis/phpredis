@@ -529,8 +529,10 @@ PHP_REDIS_API void cluster_mbulk_dbl_resp(INTERNAL_FUNCTION_PARAMETERS,
     redisCluster *c, RedisCmdCtx ctx);
 PHP_REDIS_API void cluster_mbulk_assoc_resp(INTERNAL_FUNCTION_PARAMETERS,
     redisCluster *c, RedisCmdCtx ctx);
+PHP_REDIS_API void cluster_process_resp(INTERNAL_FUNCTION_PARAMETERS,
+    redisCluster *c, cluster_cb cb, RedisCmdCtx ctx);
 PHP_REDIS_API void cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS,
-    redisCluster *c, RedisCmdCtx ctx);
+    redisCluster *c, const clusterFoldItem *fi);
 PHP_REDIS_API zval *cluster_zval_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS,
     redisCluster *c, int pull, mbulk_cb cb, zval *z_ret);
 

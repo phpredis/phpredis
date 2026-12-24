@@ -2078,6 +2078,20 @@ PHP_REDIS_API short cluster_send_command(redisCluster *c, short slot, const char
     return 0;
 }
 
+/* Run a response handler for the reply waiting on c->cmd_sock.  Unserializing
+ * can run code that replaces the nodes of the cluster, so hold on to the socket
+ * until the whole reply has been read. */
+PHP_REDIS_API void
+cluster_process_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
+                     cluster_cb cb, RedisCmdCtx ctx)
+{
+    RedisSock *redis_sock = c->cmd_sock;
+
+    redis_sock_addref(redis_sock);
+    cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, ctx);
+    redis_sock_release(redis_sock);
+}
+
 /* RedisCluster response handlers.  These methods all have the same prototype
  * and set the proper return value for the calling cluster method.  These
  * methods will never be called in the case of a communication error when
@@ -2866,6 +2880,7 @@ PHP_REDIS_API int
 cluster_scan_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                   REDIS_SCAN_TYPE type, uint64_t *cursor)
 {
+    cluster_cb cb;
     char *pit;
 
     // We always want to see a MULTIBULK response with two elements
@@ -2908,24 +2923,22 @@ cluster_scan_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     // Use the proper response callback depending on scan type
     switch(type) {
         case TYPE_SCAN:
-            cluster_mbulk_raw_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU,c,
-                                   redis_empty_ctx);
+            cb = cluster_mbulk_raw_resp;
             break;
         case TYPE_SSCAN:
-            cluster_mbulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU,c,
-                               redis_empty_ctx);
+            cb = cluster_mbulk_resp;
             break;
         case TYPE_HSCAN:
-            cluster_mbulk_zipstr_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
-                                      redis_empty_ctx);
+            cb = cluster_mbulk_zipstr_resp;
             break;
         case TYPE_ZSCAN:
-            cluster_mbulk_zipdbl_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
-                                      redis_empty_ctx);
+            cb = cluster_mbulk_zipdbl_resp;
             break;
         default:
             return FAILURE;
     }
+
+    cluster_process_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, cb, redis_empty_ctx);
 
     return Z_TYPE_P(return_value) == IS_ARRAY ? SUCCESS : FAILURE;
 }
@@ -3315,21 +3328,18 @@ PHP_REDIS_API zval *cluster_zval_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS,
     return z_ret;
 }
 
-/* MULTI MULTI BULK reply (for EXEC) */
+/* MULTI MULTI BULK reply (for EXEC) to the commands in fi, which the caller has
+ * taken off the queue as unserializing can run code that empties it. */
 PHP_REDIS_API void cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS,
-                                     redisCluster *c, RedisCmdCtx ctx)
+                                     redisCluster *c, const clusterFoldItem *fi)
 {
     zval *multi_resp = &c->multi_resp;
     const uint8_t flags = c->flags->flags;
 
     array_init(multi_resp);
-    const clusterFoldItem *fi = c->multi_head;
     while (fi) {
         if (fi->slot >= REDIS_CLUSTER_SLOTS || c->master[fi->slot] == NULL) {
-            /* Other nodes may still have replies that we haven't read */
-            cluster_disconnect(c, 1);
-            zval_ptr_dtor_nogc(multi_resp);
-            RETURN_FALSE;
+            goto failure;
         }
         /* Make sure our transaction didn't fail here */
         if (c->multi_len[c->master[fi->slot]->slot] > -1) {
@@ -3340,15 +3350,17 @@ PHP_REDIS_API void cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS,
             c->cmd_sock = cluster_slot_master_sock(c, fi->slot);
 
             if (cluster_check_response(c, &c->reply_type) < 0) {
-                /* Other nodes may still have replies that we haven't read */
-                cluster_disconnect(c, 1);
-                zval_ptr_dtor_nogc(multi_resp);
-                RETURN_FALSE;
+                goto failure;
             }
 
             c->flags->flags = fi->flags;
-            fi->callback(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, fi->ctx);
+            cluster_process_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, fi->callback, fi->ctx);
             c->flags->flags = flags;
+
+            /* The handler ran code that ended our transaction */
+            if (cluster_is_atomic(c)) {
+                goto failure;
+            }
         } else {
             /* Just add false */
             add_next_index_bool(multi_resp, 0);
@@ -3358,7 +3370,17 @@ PHP_REDIS_API void cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS,
 
     // Set our return array
     zval_ptr_dtor_nogc(return_value);
-    RETVAL_ZVAL(multi_resp, 0, 1);
+    RETVAL_ZVAL(multi_resp, 0, 0);
+    ZVAL_UNDEF(multi_resp);
+    return;
+
+failure:
+    /* Other nodes may still have replies that we haven't read */
+    cluster_disconnect(c, 1);
+    zval_ptr_dtor_nogc(multi_resp);
+    ZVAL_UNDEF(multi_resp);
+    zval_ptr_dtor_nogc(return_value);
+    RETURN_FALSE;
 }
 
 /* Generic handler for MGET */

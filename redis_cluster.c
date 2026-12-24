@@ -68,8 +68,17 @@ cluster_enqueue_response(redisCluster *c, short slot, cluster_cb cb, RedisCmdCtx
     }
 }
 
-static void cluster_free_queue(redisCluster *c) {
-    clusterFoldItem *item = c->multi_head, *tmp;
+static clusterFoldItem *cluster_take_queue(redisCluster *c) {
+    clusterFoldItem *items = c->multi_head;
+
+    c->multi_head = NULL;
+    c->multi_curr = NULL;
+
+    return items;
+}
+
+static void cluster_free_fold_items(clusterFoldItem *item) {
+    clusterFoldItem *tmp;
 
     while (item) {
         tmp = item->next;
@@ -77,9 +86,10 @@ static void cluster_free_queue(redisCluster *c) {
         efree(item);
         item = tmp;
     }
+}
 
-    c->multi_head = NULL;
-    c->multi_curr = NULL;
+static void cluster_free_queue(redisCluster *c) {
+    cluster_free_fold_items(cluster_take_queue(c));
 }
 
 static void cluster_reset_multi(redisCluster *c) {
@@ -125,7 +135,7 @@ cluster_process_cmd(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         RETURN_ZVAL(getThis(), 1, 0);
     }
 
-    resp_cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, ctx);
+    cluster_process_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, resp_cb, ctx);
     redis_cmd_ctx_free(ctx);
 }
 
@@ -161,7 +171,7 @@ cluster_process_kw_cmd(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         RETURN_ZVAL(getThis(), 1, 0);
     }
 
-    resp_cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, ctx);
+    cluster_process_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, resp_cb, ctx);
     redis_cmd_ctx_free(ctx);
 }
 
@@ -506,7 +516,7 @@ distcmd_resp_handler(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c, short slot,
 
     if (cluster_is_atomic(c)) {
         // Process response now
-        cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, ctx);
+        cluster_process_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, cb, ctx);
         redis_cmd_ctx_free(ctx);
     } else {
         cluster_enqueue_response(c, slot, cb, ctx);
@@ -2382,6 +2392,7 @@ PHP_METHOD(RedisCluster, unwatch) {
 /* {{{ proto array RedisCluster::exec() */
 PHP_METHOD(RedisCluster, exec) {
     redisCluster *c = GET_CONTEXT();
+    clusterFoldItem *items;
     const clusterFoldItem *fi;
 
     // Verify we are in fact in multi mode
@@ -2390,42 +2401,45 @@ PHP_METHOD(RedisCluster, exec) {
         RETURN_FALSE;
     }
 
+    /* We've been called while unserializing the replies to an earlier EXEC */
+    if (!Z_ISUNDEF(c->multi_resp)) {
+        php_error_docref(NULL, E_WARNING, "RedisCluster is already processing EXEC");
+        RETURN_FALSE;
+    }
+
     /* EXEC must always go to the primary */
     c->readonly = 0;
 
-    /* First pass, send EXEC and abort on failure.  Disconnecting ends the open
-     * transactions and drops the replies of nodes that have run theirs. */
-    fi = c->multi_head;
-    while (fi) {
+    items = cluster_take_queue(c);
+
+    // First pass, send EXEC and abort on failure
+    for (fi = items; fi; fi = fi->next) {
         if (fi->slot >= REDIS_CLUSTER_SLOTS || c->master[fi->slot] == NULL) {
-            cluster_disconnect(c, 1);
-            CLUSTER_THROW_EXCEPTION("Error processing EXEC across the cluster", 0);
-            cluster_free_queue(c);
-            cluster_reset_multi(c);
-            RETURN_FALSE;
+            goto failure;
         }
         if (cluster_slot_master_sock(c, fi->slot)->mode == MULTI) {
             if (cluster_send_exec(c, fi->slot) < 0) {
-                cluster_disconnect(c, 1);
-                CLUSTER_THROW_EXCEPTION("Error processing EXEC across the cluster", 0);
-
-                // Free our queue, reset MULTI state
-                cluster_free_queue(c);
-                cluster_reset_multi(c);
-
-                RETURN_FALSE;
+                goto failure;
             }
             cluster_slot_master_sock(c, fi->slot)->mode     = ATOMIC;
             cluster_slot_master_sock(c, fi->slot)->watching = 0;
         }
-        fi = fi->next;
     }
 
     // MULTI multi-bulk response handler
-    cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
+    cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, items);
+    goto cleanup;
 
-    // Free our callback queue, any enqueued distributed command context items
-    // and reset our MULTI state.
+failure:
+    /* This abandons the transactions that are still open, as well as the
+     * replies of those nodes which have already run theirs. */
+    cluster_disconnect(c, 1);
+    CLUSTER_THROW_EXCEPTION("Error processing EXEC across the cluster", 0);
+    RETVAL_FALSE;
+
+cleanup:
+    // Free any enqueued distributed command context items and reset MULTI state
+    cluster_free_fold_items(items);
     cluster_free_queue(c);
     cluster_reset_multi(c);
 }

@@ -1467,18 +1467,11 @@ redis_sock_read_multibulk_multi_reply(INTERNAL_FUNCTION_PARAMETERS,
 }
 
 
-/* exec */
-PHP_METHOD(Redis, exec)
+static void
+redis_exec(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
 {
-    RedisSock *redis_sock;
     int ret;
     zval z_ret = {0};
-
-    ZEND_PARSE_PARAMETERS_NONE();
-
-    if ((redis_sock = redis_sock_get(getThis(), 0)) == NULL) {
-        RETURN_FALSE;
-    }
 
     ZVAL_FALSE(&z_ret);
 
@@ -1525,6 +1518,23 @@ PHP_METHOD(Redis, exec)
         redis_sock->mode &= ~PIPELINE;
     }
     RETURN_ZVAL(&z_ret, 0, 1);
+}
+
+/* exec */
+PHP_METHOD(Redis, exec)
+{
+    RedisSock *redis_sock;
+
+    ZEND_PARSE_PARAMETERS_NONE();
+
+    if ((redis_sock = redis_sock_get(getThis(), 0)) == NULL) {
+        RETURN_FALSE;
+    }
+
+    /* Unserializing a reply can run code that replaces our socket */
+    redis_sock_addref(redis_sock);
+    redis_exec(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock);
+    redis_sock_release(redis_sock);
 }
 
 PHP_REDIS_API int
@@ -2102,6 +2112,9 @@ generic_scan_cmd(INTERNAL_FUNCTION_PARAMETERS, REDIS_SCAN_TYPE type) {
         pattern_free = 1;
     }
 
+    /* Unserializing a reply can run code that replaces our socket */
+    redis_sock_addref(redis_sock);
+
     /**
      * Redis can return to us empty keys, especially in the case where there
      * are a large number of keys to scan, and we're matching against a
@@ -2131,6 +2144,7 @@ generic_scan_cmd(INTERNAL_FUNCTION_PARAMETERS, REDIS_SCAN_TYPE type) {
             if (pattern_free)
                 zend_string_release(pattern);
             redis_cmd_free(cmd);
+            redis_sock_release(redis_sock);
             RETURN_FALSE;
         }
 
@@ -2142,6 +2156,7 @@ generic_scan_cmd(INTERNAL_FUNCTION_PARAMETERS, REDIS_SCAN_TYPE type) {
     } while (redis_sock->scan & REDIS_SCAN_RETRY && cursor != 0 &&
              num_elements == 0);
 
+    redis_sock_release(redis_sock);
     if (pattern_free)
         zend_string_release(pattern);
     if(key)

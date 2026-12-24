@@ -407,6 +407,10 @@ class Redis_Cluster_Test extends Redis_Test {
         return new $class(NULL, self::$seeds, 30, 30, true, $this->getAuth());
     }
 
+    protected function reconstruct($client) {
+        $client->__construct(NULL, self::$seeds, 30, 30, false, $this->getAuth());
+    }
+
     /* Override newInstance as we want a RedisCluster object */
     protected function newInstance() {
         try {

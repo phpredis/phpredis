@@ -9194,6 +9194,67 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    /* Start over with a new connection, as if $client had just been created. */
+    protected function reconstruct($client) {
+        $client->__construct();
+        $client->connect($this->getHost(), $this->getPort());
+        if ($this->getAuth())
+            $client->auth($this->getAuth());
+    }
+
+    /* Code run by unserialize() can replace the connection being read. */
+    public function testReplaceConnectionWhileUnserializing() {
+        require_once __DIR__ . '/SerializationHelpers.php';
+
+        $values = [new WakeupCallbackValue(1), new WakeupCallbackValue(2)];
+        $commands = [
+            function ($client) { return $client->sMembers('{wakeup}set'); },
+            function ($client) { return $client->sscan('{wakeup}set', $it); },
+            function ($client) { return $client->hGetAll('{wakeup}hash'); },
+            function ($client) { return $client->hMget('{wakeup}hash', ['a', 'b']); },
+            function ($client) { return $client->mget(['{wakeup}key', '{wakeup}key']); },
+            function ($client) {
+                return $client->multi()->get('{wakeup}key')->sMembers('{wakeup}set')
+                              ->get('{wakeup}key')->exec();
+            },
+        ];
+
+        foreach (['reconstruct', 'close', 'discard', 'exec'] as $action) {
+            foreach ($commands as $command) {
+                $client = $this->newInstance();
+                $client->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_PHP);
+                $client->del('{wakeup}set', '{wakeup}hash', '{wakeup}key');
+                $client->sAdd('{wakeup}set', ...$values);
+                $client->hMset('{wakeup}hash', ['a' => $values[0], 'b' => $values[1]]);
+                $client->set('{wakeup}key', $values[0]);
+
+                $called = false;
+                WakeupCallbackValue::$callback = function () use ($client, $action, &$called) {
+                    $called = true;
+                    if ($action == 'reconstruct') {
+                        $this->reconstruct($client);
+                    } else {
+                        @$client->$action();
+                    }
+                };
+
+                /* What we get depends on how much had been read */
+                try {
+                    $command($client);
+                } catch (Exception $ex) {
+                }
+                $this->assertTrue($called);
+
+                if ($action == 'reconstruct') {
+                    $this->assertTrue($client->set('{wakeup}key', 'value'));
+                    $this->assertEquals('value', $client->get('{wakeup}key'));
+                }
+            }
+        }
+
+        $this->redis->del('{wakeup}set', '{wakeup}hash', '{wakeup}key');
+    }
+
     /* Redis < 7.0 sends nil for entries that have been deleted. */
     public function testXClaimDeletedEntries() {
         if ($this->getRedisClass() !== Redis::class)
