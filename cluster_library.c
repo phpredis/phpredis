@@ -1329,7 +1329,9 @@ static int cluster_check_response(redisCluster *c, REDIS_REPLY_TYPE *reply_type)
         int moved;
 
         // Attempt to read the error
-        if (redis_sock_gets(c->cmd_sock, inbuf, sizeof(inbuf), &nbytes) < 0) {
+        if (redis_sock_gets(c->cmd_sock, inbuf, sizeof(inbuf), &nbytes) < 0 ||
+            redis_sock_check_client_limit(c->cmd_sock, inbuf) < 0)
+        {
             goto failure;
         }
 

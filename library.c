@@ -535,7 +535,9 @@ redis_sock_read_scan_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
        || reply_type != TYPE_MULTIBULK || reply_info != 2)
     {
         if (reply_type == TYPE_ERR) {
-            if (redis_sock_gets(redis_sock, err, sizeof(err), &errlen) == 0) {
+            if (redis_sock_gets(redis_sock, err, sizeof(err), &errlen) == 0 &&
+                redis_sock_check_client_limit(redis_sock, err) == SUCCESS)
+            {
                 redis_sock_set_err(redis_sock, err, errlen);
             }
         }
@@ -4921,6 +4923,23 @@ redis_key_prefix_zstr(const RedisSock *redis_sock, zend_string *key) {
  * Processing for variant reply types (think EVAL)
  */
 
+/* At maxclients the server sends this error and closes the connection, so it is
+ * not a reply to the command we sent. Failures before the socket is ready are
+ * left to the code that opened it. */
+PHP_REDIS_API int
+redis_sock_check_client_limit(RedisSock *redis_sock, const char *err)
+{
+    if (redis_sock->status != REDIS_SOCK_STATUS_READY ||
+        redis_strncmp(err, ZEND_STRL("ERR max number of clients")) != 0)
+    {
+        return SUCCESS;
+    }
+
+    redis_sock_disconnect(redis_sock, 1, 1);
+    REDIS_THROW_EXCEPTION(err, 0);
+    return FAILURE;
+}
+
 PHP_REDIS_API int
 redis_sock_gets(RedisSock *redis_sock, char *buf, int buf_size, size_t *line_size) {
     // Handle EOF
@@ -4941,6 +4960,10 @@ redis_sock_gets(RedisSock *redis_sock, char *buf, int buf_size, size_t *line_siz
         // Throw a read error exception
         REDIS_THROW_EXCEPTION(buf, 0);
         return FAILURE;
+    }
+
+    if (UNEXPECTED(*buf == TYPE_ERR)) {
+        return redis_sock_check_client_limit(redis_sock, buf + 1);
     }
 
     /* Success! */
@@ -5038,7 +5061,10 @@ redis_read_variant_line(RedisSock *redis_sock, REDIS_REPLY_TYPE reply_type,
     /* Attempt to read our single line reply.  Make sure z_ret is always
      * initialized, as callers will copy it into return_value or append it
      * to an array even on failure. */
-    if(redis_sock_gets(redis_sock, inbuf, sizeof(inbuf), &len) < 0) {
+    if (redis_sock_gets(redis_sock, inbuf, sizeof(inbuf), &len) < 0 ||
+        (reply_type == TYPE_ERR &&
+         redis_sock_check_client_limit(redis_sock, inbuf) < 0))
+    {
         ZVAL_FALSE(z_ret);
         return -1;
     }
