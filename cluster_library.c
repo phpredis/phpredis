@@ -3641,9 +3641,7 @@ static int mbulk_resp_loop_zipstr(RedisSock *redis_sock, zval *z_result,
         line = redis_sock_read(redis_sock, &line_len);
         if (!line) {
             if (key) efree(key);
-            if (!redis_sock_read_failed(redis_sock)) {
-                redis_sock_disconnect(redis_sock, 1, 1);
-            }
+            redis_sock_abandon_reply(redis_sock);
             return FAILURE;
         }
 

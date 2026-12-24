@@ -9148,6 +9148,67 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    /* Connect to a server that has already sent $wire. */
+    private function withReply(string $wire, callable $callback) {
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        list($host, $port) = explode(':', stream_socket_get_name($server, false));
+
+        try {
+            $client = new Redis();
+            $this->assertTrue($client->connect($host, (int)$port, 1, null, 0, 1));
+            $peer = stream_socket_accept($server, 1);
+            $this->assertTrue(is_resource($peer));
+            $this->assertEquals(strlen($wire), fwrite($peer, $wire));
+            $callback($client);
+            fclose($peer);
+        } finally {
+            fclose($server);
+        }
+    }
+
+    /* The rest of a reply we gave up on must not answer the next command. */
+    public function testAbandonedReplyDisconnects() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis RESP2 reply parsing');
+
+        $id = "$3\r\n1-0\r\n";
+        $cases = [
+            ["*2\r\n*3\r\n$id", function ($client) { return $client->xRange('s', '-', '+'); }],
+            ["*2\r\n*2\r\n$id*1\r\n", function ($client) { return $client->xRange('s', '-', '+'); }],
+            ["*2\r\n*2\r\n:1\r\n+OK\r\n", function ($client) { return $client->xRead(['s' => 0]); }],
+            ["*2\r\n*2\r\n$id*3\r\n", function ($client) { return $client->xClaim('s', 'g', 'c', 0, ['1-0']); }],
+            ["*4\r\n$id", function ($client) { return $client->xAutoClaim('s', 'g', 'c', 0, '-'); }],
+            ["*4\r\n$-1\r\n", function ($client) { return $client->xInfo('STREAM', 's'); }],
+            ["*2\r\n*3\r\n", function ($client) { return $client->acl('LOG'); }],
+            ["*2\r\n*4\r\n$-1\r\n", function ($client) { return $client->acl('LOG'); }],
+            ["*3\r\n$-1\r\n", function ($client) { return $client->vemb('v', 'e'); }],
+            ["*3\r\n+a\r\n", function ($client) { return $client->vinfo('v'); }],
+        ];
+
+        foreach ($cases as [$reply, $command]) {
+            $this->withReply($reply . "$6\r\nsecret\r\n", function ($client) use ($reply, $command) {
+                $this->assertFalse($command($client), $reply);
+                $this->assertFalse($client->isConnected(), $reply);
+            });
+        }
+    }
+
+    /* Redis < 7.0 sends nil for entries that have been deleted. */
+    public function testXClaimDeletedEntries() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis RESP2 reply parsing');
+
+        $entries = "*3\r\n$-1\r\n*2\r\n$3\r\n2-0\r\n*2\r\n$1\r\nf\r\n$1\r\nv\r\n$-1\r\n";
+        $this->withReply($entries . "*2\r\n$3\r\n0-0\r\n$entries:7\r\n", function ($client) {
+            $this->assertEquals(['2-0' => ['f' => 'v']],
+                                $client->xClaim('s', 'g', 'c', 0, ['1-0', '2-0', '3-0']));
+            $this->assertEquals(['0-0', ['2-0' => ['f' => 'v']]],
+                                $client->xAutoClaim('s', 'g', 'c', 0, '-'));
+            $this->assertEquals(7, $client->dbSize());
+        });
+    }
+
     /* A queued subscribe has to keep its callback until exec() runs it. */
     public function testPipelinedSubscribeCallback() {
         if ($this->getRedisClass() !== Redis::class)

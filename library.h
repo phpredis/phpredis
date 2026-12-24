@@ -304,6 +304,14 @@ static inline zend_bool redis_sock_read_failed(const RedisSock *redis_sock) {
            redis_sock->status == REDIS_SOCK_STATUS_FAILED;
 }
 
+/* Call this on giving up part way through a reply.  What is left of it would
+ * otherwise be read as the reply to the next command. */
+static inline void redis_sock_abandon_reply(RedisSock *redis_sock) {
+    if (!redis_sock_read_failed(redis_sock)) {
+        redis_sock_disconnect(redis_sock, 1, 1);
+    }
+}
+
 /* Replies nest by recursing, so a bogus reply could overflow the C stack. Real
  * replies are nowhere near this deep. This matches Relay and hiredis. */
 #define REDIS_REPLY_MAX_DEPTH 1024

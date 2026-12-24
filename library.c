@@ -586,9 +586,7 @@ redis_sock_read_scan_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
             if (redis_sock_gets(redis_sock, err, sizeof(err), &errlen) == 0) {
                 redis_sock_set_err(redis_sock, err, errlen);
             }
-        } else if (!redis_sock_read_failed(redis_sock)) {
-            redis_sock_disconnect(redis_sock, 1, 1);
-        }
+        } else redis_sock_abandon_reply(redis_sock);
 
         return -1;
     }
@@ -597,17 +595,13 @@ redis_sock_read_scan_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     if (redis_read_reply_type(redis_sock, &reply_type, &reply_info) < 0 ||
         reply_type != TYPE_BULK)
     {
-        if (!redis_sock_read_failed(redis_sock)) {
-            redis_sock_disconnect(redis_sock, 1, 1);
-        }
+        redis_sock_abandon_reply(redis_sock);
         return -1;
     }
 
     /* Attempt to read the iterator */
     if (!(p_iter = redis_sock_read_bulk_reply(redis_sock, reply_info))) {
-        if (!redis_sock_read_failed(redis_sock)) {
-            redis_sock_disconnect(redis_sock, 1, 1);
-        }
+        redis_sock_abandon_reply(redis_sock);
         return -1;
     }
 
@@ -1723,9 +1717,7 @@ redis_read_lpos_response(zval *zdst, RedisSock *redis_sock, char reply_type,
             if (redis_read_reply_type(redis_sock, &ele_type, &ele_val) < 0 ||
                 ele_type != TYPE_INT)
             {
-                if (!redis_sock_read_failed(redis_sock)) {
-                    redis_sock_disconnect(redis_sock, 1, 1);
-                }
+                redis_sock_abandon_reply(redis_sock);
                 zval_ptr_dtor_nogc(zdst);
                 return FAILURE;
             }
@@ -2138,9 +2130,7 @@ redis_read_mpop_response(RedisSock *redis_sock, zval *zdst, int elements,
         read_mbulk_header(redis_sock, &elements) < 0 || elements < 0)
     {
         if (key) efree(key);
-        if (!redis_sock_read_failed(redis_sock)) {
-            redis_sock_disconnect(redis_sock, 1, 1);
-        }
+        redis_sock_abandon_reply(redis_sock);
         goto fail;
     }
 
@@ -2153,9 +2143,7 @@ redis_read_mpop_response(RedisSock *redis_sock, zval *zdst, int elements,
         int i;
         for (i = 0; i < elements; i++) {
             if (read_mbulk_header(redis_sock, &subele) < 0 || subele != 2) {
-                if (!redis_sock_read_failed(redis_sock)) {
-                    redis_sock_disconnect(redis_sock, 1, 1);
-                }
+                redis_sock_abandon_reply(redis_sock);
                 zval_ptr_dtor_nogc(&zele);
                 goto fail;
             }
@@ -2531,6 +2519,7 @@ redis_read_stream_messages(RedisSock *redis_sock, int count, zval *z_ret) {
             (fields > 0 && fields % 2 != 0)))
         {
             if (id) efree(id);
+            redis_sock_abandon_reply(redis_sock);
             return -1;
         }
 
@@ -2595,6 +2584,7 @@ redis_read_stream_messages_multi(RedisSock *redis_sock, int count,
             read_mbulk_header(redis_sock, &messages) < 0)
         {
             if (id) efree(id);
+            redis_sock_abandon_reply(redis_sock);
             return -1;
         }
 
@@ -2656,8 +2646,11 @@ redis_read_xclaim_ids(RedisSock *redis_sock, int count, zval *rv) {
 
         /* Consume inner reply type */
         if (redis_read_reply_type(redis_sock, &type, &li) < 0 ||
-            (type != TYPE_BULK && type != TYPE_MULTIBULK) ||
-            (type == TYPE_BULK && (li <= 0 || li > INT_MAX))) return -1;
+            (type != TYPE_BULK && type != TYPE_MULTIBULK)) return -1;
+
+        /* Before Redis 7.0 an entry that was deleted from the stream is nil */
+        if (li == -1)
+            continue;
 
         /* TYPE_BULK is the JUSTID variant, otherwise it's standard xclaim response */
         if (type == TYPE_BULK) {
@@ -2702,6 +2695,7 @@ redis_read_xclaim_reply(RedisSock *redis_sock, int count, int is_xautoclaim,
     int messages = 0;
 
     if (is_xautoclaim && (count != 2 && count != 3)) {
+        if (count > 0) redis_sock_abandon_reply(redis_sock);
         return -1;
     }
 
@@ -2751,6 +2745,7 @@ redis_read_xclaim_reply(RedisSock *redis_sock, int count, int is_xautoclaim,
     return 0;
 
 failure:
+    redis_sock_abandon_reply(redis_sock);
     zval_ptr_dtor_nogc(&z_msgs);
     zval_ptr_dtor_nogc(rv);
     if (id) efree(id);
@@ -2861,7 +2856,12 @@ failure:
 PHP_REDIS_API int
 redis_read_xinfo_response(RedisSock *redis_sock, zval *z_ret, int elements)
 {
-    return redis_read_xinfo_response_depth(redis_sock, z_ret, elements, 1);
+    if (redis_read_xinfo_response_depth(redis_sock, z_ret, elements, 1) != SUCCESS) {
+        redis_sock_abandon_reply(redis_sock);
+        return FAILURE;
+    }
+
+    return SUCCESS;
 }
 
 PHP_REDIS_API int
@@ -2881,9 +2881,7 @@ redis_read_vinfo_response(RedisSock *redis_sock, zval *z_ret, long long count) {
             type != TYPE_LINE ||
             redis_sock_gets(redis_sock, kbuf, sizeof(kbuf), &klen) < 0)
         {
-            if (!redis_sock_read_failed(redis_sock)) {
-                redis_sock_disconnect(redis_sock, 1, 1);
-            }
+            redis_sock_abandon_reply(redis_sock);
             return FAILURE;
         }
 
@@ -2917,11 +2915,12 @@ redis_vinfo_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
                   zval *z_tab, RedisCmdCtx ctx)
 {
     zval z_ret;
-    int count;
+    int count = 0;
 
     if (read_mbulk_header(redis_sock, &count) < 0 ||
         count < 0 || count % 2 != 0)
     {
+        if (count > 0) redis_sock_abandon_reply(redis_sock);
         REDIS_RESPONSE_ERROR(redis_sock, z_tab);
         return FAILURE;
     }
@@ -2964,8 +2963,10 @@ redis_read_vemb_response(RedisSock *redis_sock, zval *z_ret, long long count) {
                 return FAILURE;
             add_next_index_stringl(z_ret, kbuf, klen);
         } else if (type == TYPE_BULK) {
-            if ((str = redis_sock_read_bulk_reply(redis_sock, tlen)) == NULL)
+            if ((str = redis_sock_read_bulk_reply(redis_sock, tlen)) == NULL) {
+                redis_sock_abandon_reply(redis_sock);
                 return FAILURE;
+            }
 
             if (is_numeric_string(str, tlen, NULL, &dval, 0) == IS_DOUBLE) {
                 add_next_index_double(z_ret, dval);
@@ -3020,9 +3021,7 @@ redis_read_vlinks_response(RedisSock *redis_sock, zval *z_ret,
 
     for (i = 0; i < elements; i++) {
         if (read_mbulk_header(redis_sock, &links) < 0 || links < 0) {
-            if (!redis_sock_read_failed(redis_sock)) {
-                redis_sock_disconnect(redis_sock, 1, 1);
-            }
+            redis_sock_abandon_reply(redis_sock);
             return FAILURE;
         }
 
@@ -3188,11 +3187,14 @@ redis_read_acl_log_reply(RedisSock *redis_sock, zval *zret, long count) {
     int i, nsub;
 
     for (i = 0; i < count; i++) {
-        if (read_mbulk_header(redis_sock, &nsub) < 0 || nsub % 2 != 0)
+        if (read_mbulk_header(redis_sock, &nsub) < 0 || nsub % 2 != 0) {
+            redis_sock_abandon_reply(redis_sock);
             return FAILURE;
+        }
 
         redis_array_init_reply(&zsub, nsub);
         if (redis_mbulk_reply_zipped_raw_variant(redis_sock, &zsub, nsub) == FAILURE) {
+            redis_sock_abandon_reply(redis_sock);
             zval_ptr_dtor_nogc(&zsub);
             return FAILURE;
         }
@@ -3226,18 +3228,14 @@ redis_read_acl_getuser_reply(RedisSock *redis_sock, zval *zret, long count) {
             vlen > INT_MAX)
         {
             if (key) efree(key);
-            if (!redis_sock_read_failed(redis_sock)) {
-                redis_sock_disconnect(redis_sock, 1, 1);
-            }
+            redis_sock_abandon_reply(redis_sock);
             return FAILURE;
         }
 
         if (type == TYPE_BULK) {
             if (!(val = redis_sock_read_bulk_reply(redis_sock, (int)vlen))) {
                 efree(key);
-                if (!redis_sock_read_failed(redis_sock)) {
-                    redis_sock_disconnect(redis_sock, 1, 1);
-                }
+                redis_sock_abandon_reply(redis_sock);
                 return FAILURE;
             }
             add_assoc_stringl_ex(zret, key, klen, val, vlen);
