@@ -1542,8 +1542,7 @@ PHP_REDIS_API void cluster_disconnect(redisCluster *c, int force) {
 
 /* Give every seed and node our read timeout, applying it at once to the ones
  * that are connected, as Redis::setOption() does for its stream.  c->waitms
- * keeps its value: for a negative read timeout the constructor's formula gives
- * a negative limit, which ends the redirect loop after the first MOVED or ASK. */
+ * keeps the value the constructor gave it. */
 PHP_REDIS_API void cluster_set_read_timeout(redisCluster *c) {
     const redisClusterNode *node, *slave;
     RedisSock *seed;

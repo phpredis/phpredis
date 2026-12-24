@@ -384,24 +384,13 @@ zend_string *cluster_hash_seeds(zend_string **seeds, uint32_t nseeds);
 /* Get the current time in milliseconds */
 long long mstime(void);
 
+/* How long a command may follow redirections, or zero for no deadline, which
+ * is also what an infinite (negative) read timeout means.  Callers have run the
+ * timeouts through cluster_validate_args(), so the sum can't overflow. */
 static zend_always_inline long long
 cluster_calc_waitms(double timeout, double read_timeout)
 {
-    double sum;
-
-    if (!zend_finite(timeout) || !zend_finite(read_timeout)) {
-        return 0;
-    }
-
-    sum = 1000.0 * (timeout + read_timeout);
-    if (!zend_finite(sum) || sum < -1000.0) {
-        return -1000;
-    }
-    if (sum > 2000.0 * (double)INT_MAX) {
-        return 2000LL * INT_MAX;
-    }
-
-    return (long long)sum;
+    return read_timeout < 0 ? 0 : (long long)(1000 * (timeout + read_timeout));
 }
 
 PHP_REDIS_API short cluster_send_command(redisCluster *c, short slot,

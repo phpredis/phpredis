@@ -1630,6 +1630,34 @@ class Redis_Cluster_Test extends Redis_Test {
         }
     }
 
+    /* No read timeout means no deadline, not one that has already passed. */
+    public function testRedirectWithInfiniteReadTimeout() {
+        if ($this->getRedisClusterClass() !== RedisCluster::class)
+            $this->markTestSkipped('Exercises PhpRedis redirection deadlines');
+        if (!function_exists('proc_open'))
+            $this->markTestSkipped('Requires proc_open for the simulated cluster');
+
+        $cmd = SessionHelpers\PhpSpawner::cmd('clusterAskRedirect.php') . 'unknown';
+        $process = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->assertTrue(is_resource($process));
+        stream_set_timeout($pipes[1], 15);
+        $client = null;
+        try {
+            $nodes = json_decode(fgets($pipes[1]), true);
+            $this->assertIsArray($nodes, 2);
+            $client = new RedisCluster(null, [implode(':', $nodes[0])], 0, -1);
+            $this->assertEquals('target-value', $client->get('{foo}:ask'));
+            $this->assertEquals('target-value', $client->get('{foo}:moved'));
+        } finally {
+            unset($client);
+            fclose($pipes[0]);
+            proc_terminate($process);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            proc_close($process);
+        }
+    }
+
     public function testReconnectSkipsAskTargets() {
         if ($this->getRedisClusterClass() !== RedisCluster::class)
             $this->markTestSkipped('Exercises PhpRedis ASK node bookkeeping');
