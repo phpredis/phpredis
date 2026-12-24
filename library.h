@@ -144,6 +144,7 @@ PHP_REDIS_API int redis_unsubscribe_response(INTERNAL_FUNCTION_PARAMETERS,
     RedisSock *redis_sock, zval *z_tab, RedisCmdCtx ctx);
 
 PHP_REDIS_API int redis_sock_write(RedisSock *redis_sock, const char *cmd, size_t sz);
+void redis_sleep_usec(zend_ulong usec);
 PHP_REDIS_API int redis_check_eof(RedisSock *redis_sock, zend_bool no_retry, zend_bool no_throw);
 PHP_REDIS_API RedisSock *redis_sock_get_instance(zval *id, int no_throw);
 PHP_REDIS_API RedisSock *redis_sock_get(zval *id, int nothrow);

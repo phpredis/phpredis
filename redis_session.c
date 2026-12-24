@@ -173,24 +173,24 @@ static int session_gc_maxlifetime(void) {
 static int session_compression_type(void) {
     const char *compression = zend_ini_string_literal("redis.session.compression");
 
-    if(compression == NULL || *compression == '\0' ||
-       redis_strncasecmp(compression, ZEND_STRL("none")) == 0)
+    if (compression == NULL || *compression == '\0' ||
+        strcasecmp(compression, "none") == 0)
     {
         return REDIS_COMPRESSION_NONE;
     }
 
 #ifdef HAVE_REDIS_LZF
-    if(redis_strncasecmp(compression, ZEND_STRL("lzf")) == 0) {
+    if (strcasecmp(compression, "lzf") == 0) {
         return REDIS_COMPRESSION_LZF;
     }
 #endif
 #ifdef HAVE_REDIS_ZSTD
-    if(redis_strncasecmp(compression, ZEND_STRL("zstd")) == 0) {
+    if (strcasecmp(compression, "zstd") == 0) {
         return REDIS_COMPRESSION_ZSTD;
     }
 #endif
 #ifdef HAVE_REDIS_LZ4
-    if(redis_strncasecmp(compression, ZEND_STRL("lz4")) == 0) {
+    if (strcasecmp(compression, "lz4") == 0) {
         return REDIS_COMPRESSION_LZ4;
     }
 #endif
@@ -227,35 +227,31 @@ session_compress_data(RedisSock *redis_sock, char *data, size_t len,
     return 0;
 }
 
-/* Helper to uncompress session data */
-static int
-session_uncompress_data(RedisSock *redis_sock, char *data, size_t len,
-                                   char **decompressed_data, size_t *decompressed_len) {
-    if (redis_sock->compression) {
-        if(redis_uncompress(redis_sock, decompressed_data, decompressed_len, data, len)) {
-            return 1;
-        }
+/* Consume the reply, retaining the original string for uncompressed data. */
+static zend_string *
+session_uncompress_data(RedisSock *redis_sock, zend_string *data) {
+    char *buf;
+    size_t len;
+
+    if (redis_sock->compression &&
+        redis_uncompress(redis_sock, &buf, &len, ZSTR_VAL(data), ZSTR_LEN(data)))
+    {
+        zend_string_release(data);
+        data = zend_string_init(buf, len, 0);
+        efree(buf);
     }
 
-    *decompressed_data = data;
-    *decompressed_len = len;
-
-    return 0;
+    return data;
 }
 
-/* Send a command to Redis.  Returns byte count written to socket (-1 on failure) */
-static int redis_simple_cmd(RedisSock *redis_sock, const char *cmd, int cmdlen,
-                            char **reply, int *replylen)
+static char *redis_simple_cmd(RedisSock *redis_sock, RedisCmd *cmd, int *replylen)
 {
-    *reply = NULL;
-    *replylen = 0;
-    int len_written = redis_sock_write(redis_sock, cmd, cmdlen);
-
-    if (len_written >= 0) {
-        *reply = redis_sock_read(redis_sock, replylen);
+    if (redis_sock_write_cmd(redis_sock, cmd) < 0) {
+        *replylen = 0;
+        return NULL;
     }
 
-    return len_written;
+    return redis_sock_read(redis_sock, replylen);
 }
 
 static inline unsigned int weighted_seed(zend_string *key) {
@@ -277,45 +273,43 @@ static inline unsigned int weighted_seed(zend_string *key) {
 PHP_REDIS_API redis_pool_member *
 redis_pool_get_sock(redis_pool *pool, zend_string *key) {
     redis_pool_member *rpm;
-    unsigned int pos, i;
+    int pos;
 
-    /* In the next release, ensure pool->totalWeight > 0 */
-    pos = weighted_seed(key) % (pool->totalWeight ? pool->totalWeight : 1);
+    if (!pool || pool->totalWeight <= 0) {
+        return NULL;
+    }
 
-    rpm = pool->head;
-
-    for(i = 0; i < pool->totalWeight;) {
-        if (pos >= i && pos < i + rpm->weight) {
-            if (redis_sock_server_open(rpm->redis_sock) == 0) {
-                return rpm;
-            }
+    pos = weighted_seed(key) % pool->totalWeight;
+    for (rpm = pool->head; rpm; rpm = rpm->next) {
+        if (pos < rpm->weight) {
+            return redis_sock_server_open(rpm->redis_sock) == SUCCESS ? rpm : NULL;
         }
-        i += rpm->weight;
-        rpm = rpm->next;
+        pos -= rpm->weight;
     }
 
     return NULL;
 }
 
-/* Helper to set our session lock key */
+/* Only a nil bulk reply to SET NX indicates contention. */
 static int
-set_session_lock_key(RedisSock *redis_sock, const char *cmd, int cmd_len)
+set_session_lock_key(RedisSock *redis_sock, RedisCmd *cmd)
 {
-    char *reply;
-    int sent_len, reply_len;
+    REDIS_REPLY_TYPE type = TYPE_EOF;
+    zend_string *reply;
+    int len, result;
 
-    sent_len = redis_simple_cmd(redis_sock, cmd, cmd_len, &reply, &reply_len);
-    if (reply) {
-        if (is_redis_ok(reply, reply_len)) {
-            efree(reply);
-            return SUCCESS;
-        }
-
-        efree(reply);
+    if (redis_sock_write_cmd(redis_sock, cmd) < 0) {
+        return FAILURE;
     }
 
-    /* Return FAILURE in case of network problems */
-    return sent_len >= 0 ? NEGATIVE_LOCK_RESPONSE : FAILURE;
+    reply = redis_sock_read_zstr(redis_sock, &len, &type);
+    if (!reply) {
+        return type == TYPE_BULK && len == -1 ? NEGATIVE_LOCK_RESPONSE : FAILURE;
+    }
+
+    result = type == TYPE_LINE && zend_string_equals_literal(reply, "OK") ? SUCCESS : FAILURE;
+    zend_string_release(reply);
+    return result;
 }
 
 static void generate_lock_key(redis_session_lock_status *status) {
@@ -331,7 +325,7 @@ static void generate_lock_key(redis_session_lock_status *status) {
 
 static void generate_lock_secret(redis_session_lock_status *status) {
     unsigned char buf[16];
-    char hostname[HOST_NAME_MAX] = {0};
+    char hostname[HOST_NAME_MAX + 1] = {0};
 
     if (status->lock_secret)
         zend_string_release(status->lock_secret);
@@ -344,14 +338,16 @@ static void generate_lock_secret(redis_session_lock_status *status) {
         return;
     }
 
-    gethostname(hostname, HOST_NAME_MAX);
+    if (gethostname(hostname, sizeof(hostname) - 1) != 0) {
+        hostname[0] = '\0';
+    }
     status->lock_secret = strpprintf(0, "%s|%ld", hostname, (long)getpid());
 }
 
 static int
 lock_acquire(redis_pool *pool, RedisSock *redis_sock) {
     redis_session_lock_status *lock_status = &pool->lock_status;
-    zend_long wait_time, expiry, retries, attempt = 0;
+    zend_long wait_time, expiry, retries;
     RedisCmd *cmd;
     int result;
 
@@ -361,7 +357,7 @@ lock_acquire(redis_pool *pool, RedisSock *redis_sock) {
 
     /* How long to wait between attempts to acquire lock */
     wait_time = zend_ini_long_literal("redis.session.lock_wait_time");
-    if (wait_time == 0) {
+    if (wait_time <= 0) {
         wait_time = 20000;
     }
 
@@ -375,7 +371,7 @@ lock_acquire(redis_pool *pool, RedisSock *redis_sock) {
 
     /* How long should the lock live (in seconds) */
     expiry = zend_ini_long_literal("redis.session.lock_expire");
-    if (expiry == 0) {
+    if (expiry <= 0) {
         expiry = zend_ini_long_literal("max_execution_time");
     }
 
@@ -386,32 +382,30 @@ lock_acquire(redis_pool *pool, RedisSock *redis_sock) {
     redis_cmd_cat_zstr(cmd, lock_status->lock_key);
     redis_cmd_cat_zstr(cmd, lock_status->lock_secret);
     redis_cmd_cat_literal(cmd, "NX");
-    if (expiry > 0) {
+    if (expiry > ZEND_LONG_MAX / 1000) {
+        redis_cmd_cat_literal(cmd, "EX");
+        redis_cmd_cat_long(cmd, expiry);
+    } else if (expiry > 0) {
         redis_cmd_cat_literal(cmd, "PX");
         redis_cmd_cat_long(cmd, expiry * 1000);
     }
 
     /* Attempt to get our lock */
     for (;;) {
-        result = set_session_lock_key(redis_sock, redis_cmd_str(cmd),
-                                      redis_cmd_len(cmd));
-
+        result = set_session_lock_key(redis_sock, cmd);
         if (result == SUCCESS) {
             lock_status->is_locked = 1;
             pool->lock_sock = redis_sock;
             break;
-        } else if (result == FAILURE) {
-            /* Network failure */
+        }
+        if (result == FAILURE || retries == 0) {
             break;
         }
 
-        /* Lock is busy */
-
-        if (retries >= 0 && attempt++ >= retries) {
-            break;
+        if (retries > 0) {
+            retries--;
         }
-
-        usleep(wait_time);
+        redis_sleep_usec(wait_time);
     }
 
     redis_cmd_free(cmd);
@@ -426,26 +420,34 @@ zend_bool is_lock_secret(const char *str, size_t len, zend_string *secret) {
 }
 
 static int
-write_allowed(RedisSock *redis_sock, redis_session_lock_status *lock_status) {
+write_allowed(redis_pool *pool) {
+    redis_session_lock_status *lock_status = &pool->lock_status;
+    RedisSock *redis_sock = pool->lock_sock;
     RedisCmd *cmd;
 
     if (!zend_ini_long_literal("redis.session.locking_enabled")) {
         return 1;
     }
-    /* If locked and redis.session.lock_expire is not set => TTL=max_execution_time
-       Therefore it is guaranteed that the current process is still holding the lock */
 
-    if (lock_status->is_locked && zend_ini_long_literal("redis.session.lock_expire") != 0) {
+    /* Recheck ownership on the original member for an explicit lock lifetime. */
+    if (lock_status->is_locked && zend_ini_long_literal("redis.session.lock_expire") > 0) {
         char *reply = NULL;
         int replylen;
+
+        if (!redis_sock || !lock_status->lock_key || !lock_status->lock_secret ||
+            redis_sock_server_open(redis_sock) != SUCCESS)
+        {
+            lock_status->is_locked = 0;
+            php_error_docref(NULL, E_WARNING, "Session lock expired");
+            return 0;
+        }
 
         /* Command to get our lock key value and compare secrets */
         cmd = redis_cmd_create_literal(redis_sock, "GET");
         redis_cmd_cat_zstr(cmd, lock_status->lock_key);
 
-        /* Attempt to refresh the lock */
-        redis_simple_cmd(redis_sock, redis_cmd_str(cmd), redis_cmd_len(cmd),
-                         &reply, &replylen);
+        /* Verify that we still own the lock. */
+        reply = redis_simple_cmd(redis_sock, cmd, &replylen);
 
         redis_cmd_free(cmd);
 
@@ -504,8 +506,7 @@ lock_release_delex(RedisSock *redis_sock, redis_session_lock_status *status) {
     redis_cmd_cat_literal(cmd, "IFEQ");
     redis_cmd_cat_zstr(cmd, status->lock_secret);
 
-    redis_simple_cmd(redis_sock, redis_cmd_str(cmd), redis_cmd_len(cmd), &reply,
-                     &len);
+    reply = redis_simple_cmd(redis_sock, cmd, &len);
 
     result = get_del_result(redis_sock, reply, len);
 
@@ -527,8 +528,7 @@ lock_release_delifeq(RedisSock *redis_sock, redis_session_lock_status *status) {
     redis_cmd_cat_zstr(cmd, status->lock_key);
     redis_cmd_cat_zstr(cmd, status->lock_secret);
 
-    redis_simple_cmd(redis_sock, redis_cmd_str(cmd), redis_cmd_len(cmd), &reply,
-                     &len);
+    reply = redis_simple_cmd(redis_sock, cmd, &len);
 
     result = get_del_result(redis_sock, reply, len);
 
@@ -558,8 +558,7 @@ lock_release_lua(RedisSock *redis_sock, redis_session_lock_status *status) {
         redis_cmd_cat_zstr(cmd, status->lock_secret);
 
         /* Send it off */
-        redis_simple_cmd(redis_sock, redis_cmd_str(cmd), redis_cmd_len(cmd),
-                         &reply, &replylen);
+        reply = redis_simple_cmd(redis_sock, cmd, &replylen);
 
         /* Release lock and cleanup reply if we got one */
         if (reply != NULL) {
@@ -594,11 +593,16 @@ static lockDelCmd lock_release_cmd(void) {
 }
 
 static void
-lock_release(RedisSock *redis_sock, redis_session_lock_status *status) {
+lock_release(redis_pool *pool) {
+    redis_session_lock_status *status = &pool->lock_status;
+    RedisSock *redis_sock = pool->lock_sock;
     delResult res = DEL_NO_CMD;
 
-    if (!status->is_locked || status->lock_key == NULL)
+    if (!status->is_locked || !status->lock_key || !redis_sock ||
+        redis_sock_server_open(redis_sock) != SUCCESS)
+    {
         return;
+    }
 
     /* Don't mistake an earlier command's error for this command's result. */
     redis_sock_clear_err(redis_sock);
@@ -636,7 +640,7 @@ PS_OPEN_FUNC(redis)
 {
     php_url *url;
     zval params, context, *zv;
-    int i, j, path_len;
+    size_t i, j;
 
 #if PHP_VERSION_ID >= 80600
     const char *save_path_str = ZSTR_VAL(save_path);
@@ -646,43 +650,51 @@ PS_OPEN_FUNC(redis)
     size_t save_path_len = strlen(save_path);
 #endif
 
+    if (PS_GET_MOD_DATA()) {
+        ps_close_redis(mod_data);
+    }
+
     redis_pool *pool = ecalloc(1, sizeof(*pool));
 
-    for (i = 0, path_len = save_path_len; i < path_len; i = j + 1) {
+    for (i = 0; i < save_path_len; i = j + 1) {
         /* find beginning of url */
-        while ( i< path_len && (isspace(save_path_str[i]) || save_path_str[i] == ','))
+        while (i < save_path_len &&
+               (isspace((unsigned char)save_path_str[i]) || save_path_str[i] == ','))
             i++;
 
         /* find end of url */
         j = i;
-        while (j<path_len && !isspace(save_path_str[j]) && save_path_str[j] != ',')
+        while (j < save_path_len &&
+               !isspace((unsigned char)save_path_str[j]) && save_path_str[j] != ',')
             j++;
 
         if (i < j) {
-            int weight = 1;
+            zend_long weight = 1, db = -1;
             double timeout = 86400.0, read_timeout = 0.0;
-            int persistent = 0, db = -1;
+            int persistent = 0;
             zend_long retry_interval = 0;
             zend_string *persistent_id = NULL, *prefix = NULL;
             zend_string *user = NULL, *pass = NULL;
 
+            /* redis_sock_create takes an int length, including any default scheme. */
+            if (j - i > INT_MAX - (sizeof("tcp://") - 1)) {
+                goto fail;
+            }
+
             /* translate unix: into file: */
-            if (!redis_strncmp(save_path_str+i, ZEND_STRL("unix:"))) {
-                int len = j-i;
-                char *path = estrndup(save_path_str+i, len);
-                memcpy(path, "file:", sizeof("file:")-1);
+            if (j - i >= sizeof("unix:") - 1 &&
+                !redis_strncasecmp(save_path_str + i, ZEND_STRL("unix:")))
+            {
+                size_t len = j - i;
+                char *path = estrndup(save_path_str + i, len);
+                memcpy(path, "file:", sizeof("file:") - 1);
                 url = php_url_parse_ex(path, len);
                 efree(path);
             } else {
-                url = php_url_parse_ex(save_path_str+i, j-i);
+                url = php_url_parse_ex(save_path_str + i, j - i);
             }
 
             if (!url) {
-                char *path = estrndup(save_path_str+i, j-i);
-                php_error_docref(NULL, E_WARNING,
-                    "Failed to parse session.save_path (error at offset %d, url was '%s')", i, path);
-                efree(path);
-
                 goto fail;
             }
 
@@ -702,9 +714,9 @@ PS_OPEN_FUNC(redis)
                 sapi_module.treat_data(PARSE_STRING, query, &params);
                 ht = Z_ARRVAL(params);
 
-                REDIS_CONF_INT_STATIC(ht, "weight", &weight);
+                REDIS_CONF_LONG_STATIC(ht, "weight", &weight);
                 REDIS_CONF_BOOL_STATIC(ht, "persistent", &persistent);
-                REDIS_CONF_INT_STATIC(ht, "database", &db);
+                REDIS_CONF_LONG_STATIC(ht, "database", &db);
                 REDIS_CONF_DOUBLE_STATIC(ht, "timeout", &timeout);
                 REDIS_CONF_DOUBLE_STATIC(ht, "read_timeout", &read_timeout);
                 REDIS_CONF_LONG_STATIC(ht, "retry_interval", &retry_interval);
@@ -719,13 +731,16 @@ PS_OPEN_FUNC(redis)
                 zval_ptr_dtor_nogc(&params);
             }
 
-            if ((url->path == NULL && url->host == NULL) || weight <= 0 || timeout <= 0) {
-                char *path = estrndup(save_path_str+i, j-i);
-                php_error_docref(NULL, E_WARNING,
-                    "Failed to parse session.save_path (error at offset %d, url was '%s')", i, path);
-                efree(path);
-
+            if ((url->path == NULL && url->host == NULL) ||
+                weight <= 0 || weight > INT_MAX - pool->totalWeight ||
+                db < -1 || db > INT_MAX ||
+                !zend_finite(timeout) || timeout <= 0 || timeout > INT_MAX ||
+                !zend_finite(read_timeout) || read_timeout < -1 || read_timeout > INT_MAX ||
+                retry_interval < 0 || retry_interval > INT_MAX || retry_interval > LONG_MAX / 1000 ||
+                (persistent && persistent_id && memchr(ZSTR_VAL(persistent_id), '\0', ZSTR_LEN(persistent_id))))
+            {
                 php_url_free(url);
+                zval_ptr_dtor_nogc(&context);
                 if (persistent_id) zend_string_release(persistent_id);
                 if (prefix) zend_string_release(prefix);
                 if (user) zend_string_release(user);
@@ -748,14 +763,14 @@ PS_OPEN_FUNC(redis)
             } else { /* unix */
                 port = 0;
                 addr = ZSTR_VAL(url->path);
-                addrlen = strlen(addr);
+                addrlen = ZSTR_LEN(url->path);
             }
 
             persistent_id_str = persistent_id ? ZSTR_VAL(persistent_id) : NULL;
             redis_sock = redis_sock_create(REDIS_SOCK_SESSION, addr, addrlen,
                                            port, timeout, read_timeout,
                                            persistent, persistent_id_str,
-                                           retry_interval);
+                                           (long)retry_interval);
 
             if (db >= 0) { /* default is -1 which leaves the choice to redis. */
                 redis_sock->dbNumber = db;
@@ -765,8 +780,9 @@ PS_OPEN_FUNC(redis)
             redis_sock->compression_level = zend_ini_long_literal("redis.session.compression_level");
 
             redis_sock_set_context_zval(redis_sock, &context);
+            zval_ptr_dtor_nogc(&context);
 
-            redis_pool_add(pool, redis_sock, weight);
+            redis_pool_add(pool, redis_sock, (int)weight);
             redis_sock->prefix = prefix;
             redis_sock_set_auth(redis_sock, user, pass);
 
@@ -781,12 +797,15 @@ PS_OPEN_FUNC(redis)
     if (pool->head) {
         PS_SET_MOD_DATA(pool);
         return SUCCESS;
-    } else {
-        php_error_docref(NULL, E_WARNING,
-            "Unable to extract any servers from session.save_path");
     }
 
 fail:
+    if (i < save_path_len) {
+        /* The URL may contain authentication parameters. */
+        php_error_docref(NULL, E_WARNING, "Failed to parse session.save_path (error at offset %zu)", i);
+    } else {
+        php_error_docref(NULL, E_WARNING, "Unable to extract any servers from session.save_path");
+    }
     redis_pool_free(pool);
     PS_SET_MOD_DATA(NULL);
     return FAILURE;
@@ -800,13 +819,7 @@ PS_CLOSE_FUNC(redis)
     redis_pool *pool = PS_GET_MOD_DATA();
 
     if (pool) {
-        /* The prefixed session key may hash to a different pool member. */
-        if (pool->lock_status.is_locked && pool->lock_sock &&
-            redis_sock_server_open(pool->lock_sock) == SUCCESS)
-        {
-            lock_release(pool->lock_sock, &pool->lock_status);
-        }
-
+        lock_release(pool);
         redis_pool_free(pool);
         PS_SET_MOD_DATA(NULL);
     }
@@ -839,7 +852,10 @@ PS_CREATE_SID_FUNC(redis)
     }
 
     while (retries-- > 0) {
-        zend_string* sid = php_session_create_id((void **) &pool);
+        zend_string *sid = php_session_create_id((void **) &pool);
+        if (!sid) {
+            return NULL;
+        }
         redis_pool_member *rpm = redis_pool_get_sock(pool, sid);
 
         RedisSock *redis_sock = rpm ? rpm->redis_sock : NULL;
@@ -880,6 +896,8 @@ PS_VALIDATE_SID_FUNC(redis)
         return FAILURE;
 
     redis_pool *pool = PS_GET_MOD_DATA();
+    if (!pool)
+        return FAILURE;
     redis_pool_member *rpm = redis_pool_get_sock(pool, key);
     RedisSock *redis_sock = rpm ? rpm->redis_sock : NULL;
     if (!redis_sock) {
@@ -925,6 +943,8 @@ PS_UPDATE_TIMESTAMP_FUNC(redis)
         return FAILURE;
 
     redis_pool *pool = PS_GET_MOD_DATA();
+    if (!pool)
+        return FAILURE;
 
     /* GETEX already refreshed an existing session during the read */
     if (zend_ini_long_literal("redis.session.early_refresh") &&
@@ -947,7 +967,7 @@ PS_UPDATE_TIMESTAMP_FUNC(redis)
     redis_cmd_cat_long(cmd, session_gc_maxlifetime());
     zend_string_release(session);
 
-    if (redis_sock_write(redis_sock, redis_cmd_str(cmd), redis_cmd_len(cmd)) < 0 ||
+    if (redis_sock_write_cmd(redis_sock, cmd) < 0 ||
         (rstr = redis_sock_read(redis_sock, &rlen)) == NULL)
     {
         php_error_docref(NULL, E_WARNING, "Error communicating with Redis server");
@@ -957,8 +977,7 @@ PS_UPDATE_TIMESTAMP_FUNC(redis)
 
     redis_cmd_free(cmd);
 
-    /* Do the full check in the next major version */
-    res = rlen == 2 && rstr[0] == ':';
+    res = rlen == 2 && rstr[0] == ':' && (rstr[1] == '0' || rstr[1] == '1');
     zend_bool missing = res && rstr[1] == '0';
 
     efree(rstr);
@@ -983,15 +1002,17 @@ PS_UPDATE_TIMESTAMP_FUNC(redis)
  */
 PS_READ_FUNC(redis)
 {
-    char *resp, *compressed_buf;
-    int resp_len, compressed_free;
-    size_t compressed_len;
+    REDIS_REPLY_TYPE type = TYPE_EOF;
+    zend_string *resp;
+    int resp_len;
     RedisCmd *cmd;
 
     if (!ZSTR_LEN(key))
         return FAILURE;
 
     redis_pool *pool = PS_GET_MOD_DATA();
+    if (!pool)
+        return FAILURE;
     redis_pool_member *rpm = redis_pool_get_sock(pool, key);
     RedisSock *redis_sock = rpm ? rpm->redis_sock : NULL;
     if (!redis_sock) {
@@ -1034,27 +1055,15 @@ PS_READ_FUNC(redis)
 
     redis_cmd_free(cmd);
 
-    /* Read response from Redis.  If we get a NULL response from redis_sock_read
-     * this can indicate an error, OR a "NULL bulk" reply (empty session data)
-     * in which case we can reply with success. */
-    if ((resp = redis_sock_read(redis_sock, &resp_len)) == NULL && resp_len != -1) {
+    resp = redis_sock_read_zstr(redis_sock, &resp_len, &type);
+    if (type != TYPE_BULK || (!resp && resp_len != -1)) {
+        if (resp) zend_string_release(resp);
         php_error_docref(NULL, E_WARNING, "Error communicating with Redis server");
         return FAILURE;
     }
 
-    pool->session_key_missing = resp_len < 0;
-
-    if (pool->session_key_missing) {
-        *val = ZSTR_EMPTY_ALLOC();
-    } else {
-        compressed_free = session_uncompress_data(redis_sock, resp, resp_len, &compressed_buf, &compressed_len);
-        *val = zend_string_init(compressed_buf, compressed_len, 0);
-        if (compressed_free) {
-            efree(compressed_buf); // Free the buffer allocated by redis_uncompress
-        }
-    }
-
-    efree(resp);
+    pool->session_key_missing = resp == NULL;
+    *val = resp ? session_uncompress_data(redis_sock, resp) : ZSTR_EMPTY_ALLOC();
 
     return SUCCESS;
 }
@@ -1074,6 +1083,8 @@ PS_WRITE_FUNC(redis)
         return FAILURE;
 
     redis_pool *pool = PS_GET_MOD_DATA();
+    if (!pool)
+        return FAILURE;
     redis_pool_member *rpm = redis_pool_get_sock(pool, key);
     RedisSock *redis_sock = rpm ? rpm->redis_sock : NULL;
     if (!redis_sock) {
@@ -1096,7 +1107,7 @@ PS_WRITE_FUNC(redis)
         efree(sval);
     }
 
-    if (!write_allowed(redis_sock, &pool->lock_status)) {
+    if (!write_allowed(pool)) {
         php_error_docref(NULL, E_WARNING, "Unable to write session: session lock not held");
         redis_cmd_free(cmd);
         return FAILURE;
@@ -1131,7 +1142,12 @@ PS_DESTROY_FUNC(redis)
     int rlen, res;
     char *rstr;
 
+    if (ZSTR_LEN(key) < 1)
+        return FAILURE;
+
     redis_pool *pool = PS_GET_MOD_DATA();
+    if (!pool)
+        return FAILURE;
     redis_pool_member *rpm = redis_pool_get_sock(pool, key);
     RedisSock *redis_sock = rpm ? rpm->redis_sock : NULL;
     if (!redis_sock) {
@@ -1139,8 +1155,7 @@ PS_DESTROY_FUNC(redis)
         return FAILURE;
     }
 
-    /* Release lock */
-    lock_release(redis_sock, &pool->lock_status);
+    lock_release(pool);
 
     /* send DEL command */
     zend_string *session = redis_session_key(redis_sock, key);
@@ -1206,6 +1221,10 @@ PS_OPEN_FUNC(rediscluster) {
     const char *save_path_str = save_path;
 #endif
 
+    if (PS_GET_MOD_DATA()) {
+        ps_close_rediscluster(mod_data);
+    }
+
     /* Parse configuration for session handler */
     array_init(&z_conf);
     sapi_module.treat_data(PARSE_STRING, estrdup(save_path_str), &z_conf);
@@ -1227,9 +1246,11 @@ PS_OPEN_FUNC(rediscluster) {
     REDIS_CONF_BOOL_STATIC(ht_conf, "persistent", &persistent);
 
     /* Sanity check on our timeouts */
-    if (timeout < 0 || read_timeout < 0) {
+    if (!zend_finite(timeout) || timeout < 0 || timeout > INT_MAX ||
+        !zend_finite(read_timeout) || read_timeout < 0 || read_timeout > INT_MAX)
+    {
         php_error_docref(NULL, E_WARNING,
-            "Can't set negative timeout values in session configuration");
+            "Invalid timeout values in session configuration");
         zval_ptr_dtor_nogc(&z_conf);
         return FAILURE;
     }
@@ -1248,8 +1269,8 @@ PS_OPEN_FUNC(rediscluster) {
     }
 
     redisCachedCluster *cc;
-    zend_string **seeds, *hash = NULL;
-    uint32_t nseeds;
+    zend_string **seeds = NULL, *hash = NULL;
+    uint32_t nseeds = 0;
 
     #define CLUSTER_SESSION_CLEANUP() \
         if (hash) zend_string_release(hash); \
@@ -1319,7 +1340,6 @@ failure:
 PS_CREATE_SID_FUNC(rediscluster)
 {
     redisCluster *c = PS_GET_MOD_DATA();
-    clusterReply *reply;
     zend_string *sid, *key;
     RedisCmd *cmd;
     int retries = 3;
@@ -1335,6 +1355,9 @@ PS_CREATE_SID_FUNC(rediscluster)
 
     while (retries-- > 0) {
         sid = php_session_create_id((void **) &c);
+        if (!sid) {
+            return NULL;
+        }
 
         /* Create session key if it doesn't already exist */
         key = cluster_session_key(c, sid, &slot);
@@ -1353,32 +1376,25 @@ PS_CREATE_SID_FUNC(rediscluster)
             php_error_docref(NULL, E_NOTICE, "Redis connection not available");
             redis_cmd_free(cmd);
             zend_string_release(sid);
-            return php_session_create_id(NULL);;
+            return php_session_create_id(NULL);
         }
 
         redis_cmd_free(cmd);
 
-        /* Attempt to read reply */
-        reply = cluster_read_resp(c, 1);
-
-        if (!reply || c->err) {
+        if (cluster_reply_ok(c)) {
+            return sid;
+        }
+        if (c->reply_type != TYPE_BULK || c->reply_len != -1) {
             php_error_docref(NULL, E_NOTICE, "Unable to read redis response");
-        } else if (reply->len > 0) {
-            cluster_free_reply(reply, 1);
-            break;
-        } else {
-            php_error_docref(NULL, E_NOTICE, "Redis sid collision on %s, retrying %d time(s)", sid->val, retries);
+            zend_string_release(sid);
+            return NULL;
         }
 
-        if (reply) {
-            cluster_free_reply(reply, 1);
-        }
-
+        php_error_docref(NULL, E_NOTICE, "Redis sid collision, retrying %d time(s)", retries);
         zend_string_release(sid);
-        sid = NULL;
     }
 
-    return sid;
+    return NULL;
 }
 /* }}} */
 
@@ -1387,10 +1403,12 @@ PS_CREATE_SID_FUNC(rediscluster)
 PS_VALIDATE_SID_FUNC(rediscluster)
 {
     redisCluster *c = PS_GET_MOD_DATA();
-    clusterReply *reply;
-    int res = FAILURE;
     RedisCmd *cmd;
     short slot;
+
+    if (!c || ZSTR_LEN(key) < 1) {
+        return FAILURE;
+    }
 
     /* Check key is valid and whether it already exists */
     if (php_session_valid_key(ZSTR_VAL(key)) == FAILURE) {
@@ -1415,22 +1433,12 @@ PS_VALIDATE_SID_FUNC(rediscluster)
 
     redis_cmd_free(cmd);
 
-    /* Attempt to read reply */
-    reply = cluster_read_resp(c, 0);
-
-    if (!reply || c->err) {
+    if (!cluster_expect_reply_type(c, TYPE_INT)) {
         php_error_docref(NULL, E_NOTICE, "Unable to read redis response");
-        res = FAILURE;
-    } else if (reply->integer == 1) {
-        res = SUCCESS;
+        return FAILURE;
     }
 
-     /* Clean up */
-    if (reply) {
-        cluster_free_reply(reply, 1);
-    }
-
-    return res;
+    return c->reply_len == 1 ? SUCCESS : FAILURE;
 }
 /* }}} */
 
@@ -1438,9 +1446,12 @@ PS_VALIDATE_SID_FUNC(rediscluster)
  */
 PS_UPDATE_TIMESTAMP_FUNC(rediscluster) {
     redisCluster *c = PS_GET_MOD_DATA();
-    clusterReply *reply;
     RedisCmd *cmd;
     short slot;
+
+    if (!c || ZSTR_LEN(key) < 1) {
+        return FAILURE;
+    }
 
     /* GETEX already refreshed an existing session during the read */
     if (zend_ini_long_literal("redis.session.early_refresh") &&
@@ -1468,20 +1479,12 @@ PS_UPDATE_TIMESTAMP_FUNC(rediscluster) {
     /* Clean up our command */
     redis_cmd_free(cmd);
 
-    /* Attempt to read reply */
-    reply = cluster_read_resp(c, 0);
-    if (!reply || c->err) {
-        if (reply) cluster_free_reply(reply, 1);
+    if (!cluster_expect_reply_type(c, TYPE_INT) || (c->reply_len != 0 && c->reply_len != 1)) {
         return FAILURE;
     }
 
-    zend_bool missing = reply->type == TYPE_INT && reply->integer == 0;
-
-    /* Clean up */
-    cluster_free_reply(reply, 1);
-
     /* Preserve deletions and expirations that occurred after the read. */
-    if (missing && c->session_key_missing) {
+    if (c->reply_len == 0 && c->session_key_missing) {
         return ps_write_rediscluster(mod_data, key, val, maxlifetime);
     }
 
@@ -1493,12 +1496,13 @@ PS_UPDATE_TIMESTAMP_FUNC(rediscluster) {
  */
 PS_READ_FUNC(rediscluster) {
     redisCluster *c = PS_GET_MOD_DATA();
-    clusterReply *reply;
-    char *compressed_buf;
+    zend_string *reply;
     RedisCmd *cmd;
-    int compressed_free;
-    size_t compressed_len;
     short slot;
+
+    if (!c || ZSTR_LEN(key) < 1) {
+        return FAILURE;
+    }
 
     /* Set up our command and slot information */
     key = cluster_session_key(c, key, &slot);
@@ -1527,30 +1531,21 @@ PS_READ_FUNC(rediscluster) {
     /* Clean up command */
     redis_cmd_free(cmd);
 
-    /* Attempt to read reply */
-    reply = cluster_read_resp(c, 0);
-    if (!reply || c->err) {
-        if (reply) cluster_free_reply(reply, 1);
+    if (!cluster_expect_reply_type(c, TYPE_BULK)) {
         return FAILURE;
     }
 
-    /* Push reply value to caller */
-    c->session_key_missing = reply->len == -1;
-
+    c->session_key_missing = c->reply_len == -1;
     if (c->session_key_missing) {
         *val = ZSTR_EMPTY_ALLOC();
     } else {
-        compressed_free = session_uncompress_data(c->flags, reply->str, reply->len, &compressed_buf, &compressed_len);
-        *val = zend_string_init(compressed_buf, compressed_len, 0);
-        if (compressed_free) {
-            efree(compressed_buf); // Free the buffer allocated by redis_uncompress
+        reply = redis_sock_read_bulk_zstr(c->cmd_sock, c->reply_len);
+        if (!reply) {
+            return FAILURE;
         }
+        *val = session_uncompress_data(c->flags, reply);
     }
 
-    /* Clean up */
-    cluster_free_reply(reply, 1);
-
-    /* Success! */
     return SUCCESS;
 }
 
@@ -1558,12 +1553,15 @@ PS_READ_FUNC(rediscluster) {
  */
 PS_WRITE_FUNC(rediscluster) {
     redisCluster *c = PS_GET_MOD_DATA();
-    clusterReply *reply;
     char *sval;
     RedisCmd *cmd;
     int compressed_free;
     size_t svallen;
     short slot;
+
+    if (!c || ZSTR_LEN(key) < 1) {
+        return FAILURE;
+    }
 
     compressed_free = session_compress_data(c->flags, ZSTR_VAL(val), ZSTR_LEN(val),
                                             &sval, &svallen);
@@ -1590,26 +1588,19 @@ PS_WRITE_FUNC(rediscluster) {
     /* Clean up our command */
     redis_cmd_free(cmd);
 
-    /* Attempt to read reply */
-    reply = cluster_read_resp(c, 0);
-    if (!reply || c->err) {
-        if (reply) cluster_free_reply(reply, 1);
-        return FAILURE;
-    }
-
-    /* Clean up*/
-    cluster_free_reply(reply, 1);
-
-    return SUCCESS;
+    return cluster_reply_ok(c) ? SUCCESS : FAILURE;
 }
 
 /* {{{ PS_DESTROY_FUNC(rediscluster)
  */
 PS_DESTROY_FUNC(rediscluster) {
     redisCluster *c = PS_GET_MOD_DATA();
-    clusterReply *reply;
     RedisCmd *cmd;
     short slot;
+
+    if (!c || ZSTR_LEN(key) < 1) {
+        return FAILURE;
+    }
 
     /* Set up command and slot info */
     key = cluster_session_key(c, key, &slot);
@@ -1618,7 +1609,8 @@ PS_DESTROY_FUNC(rediscluster) {
     redis_cmd_cat_zstr(cmd, key);
     zend_string_release(key);
 
-    /* Attempt to send command */
+    /* Send DEL to the primary even after a read-only GET. */
+    c->readonly = 0;
     if (cluster_send_rcmd_ex(c, slot, cmd) < 0 || c->err) {
         redis_cmd_free(cmd);
         return FAILURE;
@@ -1627,17 +1619,8 @@ PS_DESTROY_FUNC(rediscluster) {
     /* Clean up our command */
     redis_cmd_free(cmd);
 
-    /* Attempt to read reply */
-    reply = cluster_read_resp(c, 0);
-    if (!reply || c->err) {
-        if (reply) cluster_free_reply(reply, 1);
-        return FAILURE;
-    }
-
-    /* Clean up our reply */
-    cluster_free_reply(reply, 1);
-
-    return SUCCESS;
+    return cluster_expect_reply_type(c, TYPE_INT) &&
+           (c->reply_len == 0 || c->reply_len == 1) ? SUCCESS : FAILURE;
 }
 
 /* {{{ PS_CLOSE_FUNC

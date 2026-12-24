@@ -4,7 +4,7 @@ require_once __DIR__ . '/SessionHelpers.php';
 
 error_reporting(E_ERROR | E_WARNING);
 
-$opt = getopt('', ['handler:', 'save-path:', 'id:', 'lifetime:']);
+$opt = getopt('', ['handler:', 'save-path:', 'id:', 'lifetime:', 'compression:']);
 
 $handler = $opt['handler'] ?? NULL;
 $save_path = $opt['save-path'] ?? NULL;
@@ -22,6 +22,7 @@ if ( ! $handler) {
 ini_set('session.save_handler', $handler);
 ini_set('session.save_path', $save_path);
 ini_set('session.gc_maxlifetime', $lifetime);
+ini_set('redis.session.compression', $opt['compression'] ?? 'none');
 
 session_id($id);
 if ( ! session_start()) {

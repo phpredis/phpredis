@@ -336,7 +336,7 @@ class Runner {
             'save-path' => $this->args['save-path'],
             'id' => $this->args['id'],
             'locking-enabled' => !!$locking,
-            'destroy' => !!$destroy,
+            'destroy-previous' => !!$destroy,
             'proxy' => !!$proxy,
         ];
 
@@ -364,6 +364,7 @@ class Runner {
             'handler' => $this->args['handler'],
             'save-path' => $this->args['save-path'],
             'id' => $this->args['id'],
+            'compression' => $this->args['compression'],
             'lifetime' => is_int($lifetime) ? $lifetime : $this->args['lifetime'],
         ];
 

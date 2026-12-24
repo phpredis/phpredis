@@ -474,7 +474,7 @@ redis_read_mbulk_header(RedisSock *redis_sock, int *nelem)
 
 #define read_mbulk_header redis_read_mbulk_header
 
-static void
+void
 redis_sleep_usec(zend_ulong usec)
 {
 #ifdef PHP_WIN32
@@ -1098,7 +1098,10 @@ redis_sock_read(RedisSock *redis_sock, int *buf_len)
     }
     if (len < 1) {
         redis_sock_disconnect(redis_sock, 1, 1);
-        REDIS_THROW_EXCEPTION("protocol error, empty reply", 0);
+        /* Session callbacks report an empty reply through their own warnings. */
+        if (redis_sock->type != REDIS_SOCK_SESSION) {
+            REDIS_THROW_EXCEPTION("protocol error, empty reply", 0);
+        }
         return NULL;
     }
 
@@ -4562,10 +4565,13 @@ redis_mbulk_reply_assoc(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 
     ZEND_ASSERT(htctx != NULL);
 
-    if (read_mbulk_header(redis_sock, &numElems) < 0 ||
-        numElems < 0 || zend_hash_num_elements(htctx) != (uint32_t)numElems)
-    {
-        if (!redis_sock_read_failed(redis_sock) && numElems > 0) {
+    if (read_mbulk_header(redis_sock, &numElems) < 0) {
+        REDIS_RESPONSE_ERROR(redis_sock, z_tab);
+        return FAILURE;
+    }
+
+    if (numElems < 0 || zend_hash_num_elements(htctx) != (uint32_t)numElems) {
+        if (numElems > 0) {
             redis_sock_disconnect(redis_sock, 1, 1);
         }
         REDIS_RESPONSE_ERROR(redis_sock, z_tab);

@@ -115,6 +115,16 @@ cluster_discard_unexpected_reply(redisCluster *c)
     }
 }
 
+zend_bool cluster_expect_reply_type(redisCluster *c, REDIS_REPLY_TYPE type)
+{
+    if (c->reply_type == type) {
+        return 1;
+    }
+
+    cluster_discard_unexpected_reply(c);
+    return 0;
+}
+
 static int
 cluster_parse_reply_len(redisCluster *c, REDIS_REPLY_TYPE reply_type, size_t line_len)
 {
@@ -1923,9 +1933,7 @@ cluster_send_slot(redisCluster *c, short slot, const char *cmd, size_t cmd_len,
         return -1;
     }
 
-    if (rtype != TYPE_EOF && rtype != c->reply_type) {
-        /* Our caller won't read the payload of a reply it didn't expect */
-        cluster_discard_unexpected_reply(c);
+    if (rtype != TYPE_EOF && !cluster_expect_reply_type(c, rtype)) {
         return -1;
     }
 
@@ -2174,10 +2182,7 @@ PHP_REDIS_API void cluster_bool_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster 
                                      RedisCmdCtx ctx)
 {
     // Check that we have +OK
-    if (c->reply_type != TYPE_LINE || c->reply_len != 2 ||
-       c->line_reply[0] != 'O' || c->line_reply[1] != 'K')
-    {
-        cluster_discard_unexpected_reply(c);
+    if (!cluster_reply_ok(c)) {
         CLUSTER_RETURN_FALSE(c);
     }
 

@@ -10694,6 +10694,7 @@ class Redis_Test extends TestSuite {
             $this->redis->setOption(Redis::OPT_COMPRESSION, $val);
             $this->assertPatternMatch("/.*$data.*/", $this->redis->get($runner->getSessionKey()));
             $this->redis->setOption(Redis::OPT_COMPRESSION, Redis::COMPRESSION_NONE);
+            $this->assertEquals($data, $runner->getData());
         }
     }
 
@@ -10703,14 +10704,14 @@ class Redis_Test extends TestSuite {
             $this->markTestSkipped('Checks Redis session compression notices');
 
         $available = $this->getCompressors();
-        foreach (['bogus', 'lzf', 'lz4', 'zstd'] as $name) {
+        foreach (['bogus', 'none-extra', 'lzf-extra', 'lz4-extra', 'zstd-extra', 'lzf', 'lz4', 'zstd'] as $name) {
             if (isset($available[$name]))
                 continue;
             foreach ([$name, strtoupper($name)] as $compression) {
                 $runner = $this->sessionRunner()->compression($compression)->data('diagnostic');
                 try {
                     $this->assertSessionRunnerResult($runner);
-                    $message = $name === 'bogus'
+                    $message = !in_array($name, ['lzf', 'lz4', 'zstd'], true)
                         ? "redis.session.compression: '$compression' is invalid"
                         : "redis.session.compression: '$compression' compression is not available. " .
                           "Rebuild phpredis with $compression support.";
@@ -10860,7 +10861,7 @@ class Redis_Test extends TestSuite {
         foreach (['dElEx', 'dElIfEq', 'DELEX-extra', 'DELIFEQ-extra'] as $command) {
             $invalid_name = strpos($command, '-') !== false;
             $scenarios = $invalid_name ? ['deleted'] :
-                         ['deleted', 'not-owner', 'busy', 'unknown', 'error', 'empty',
+                         ['deleted', 'not-owner', 'busy', 'set-error', 'unknown', 'error', 'empty',
                           'invalid', 'overlong', 'disconnect'];
             foreach ($scenarios as $scenario) {
                 $cmd = SessionHelpers\PhpSpawner::cmd('sessionLockRelease.php') .
@@ -10877,8 +10878,8 @@ class Redis_Test extends TestSuite {
                 $commands = ['SET', 'GET', strtoupper($command)];
                 if ($invalid_name)
                     $commands = ['SET', 'GET', 'EVALSHA', 'EVAL'];
-                if ($scenario === 'busy') {
-                    $commands = ['SET', 'SET', 'GET', 'DEL'];
+                if ($scenario === 'busy' || $scenario === 'set-error') {
+                    $commands = $scenario === 'busy' ? ['SET', 'SET', 'GET', 'DEL'] : ['SET', 'GET'];
                     $this->assertEquals(1, count($client['warnings']));
                     $this->assertStringContains('session will be read only', $client['warnings'][0]);
                 } elseif ($scenario === 'unknown') {
@@ -10903,6 +10904,29 @@ class Redis_Test extends TestSuite {
                     $this->assertTrue($client['closed']);
                 }
             }
+        }
+    }
+
+    public function testSession_invalidSavePathOptions() {
+        $this->testRequiresMode('cli');
+        $handler = $this->sessionSaveHandler();
+        if (!in_array($handler, ['redis', 'rediscluster'], true))
+            $this->markTestSkipped('Requires a PhpRedis session handler');
+
+        $path = $this->sessionSavePath();
+        $options = ['timeout=1e100', 'read_timeout=1e100', 'read_timeout=-2'];
+        if ($handler === 'redis') {
+            $options[] = 'weight=2147483647,' . $path . '&weight=1';
+            $options[] = 'database=-2';
+            $options[] = 'retry_interval=-1';
+            $options[] = 'persistent=1&persistent_id=a%00b';
+        }
+
+        foreach ($options as $option) {
+            $runner = $this->sessionRunner()->savePath($path . '&' . $option);
+            $this->assertSessionRunnerResult($runner, false);
+            $this->assertStringContains($handler === 'redis' ? 'Failed to parse session.save_path'
+                                                            : 'Invalid timeout values', $runner->output());
         }
     }
 
@@ -11531,8 +11555,10 @@ class Redis_Test extends TestSuite {
 
         $new_id = $runner->regenerateId($lock, $destroy, $proxy);
 
+        $this->assertIsString($new_id);
         $this->assertNotEquals($runner->getId(), $new_id);
-        $this->assertEquals($data, $runner->getData());
+        $this->assertEquals((int)!$destroy, $this->redis->exists($runner->getSessionKey()));
+        $this->assertEquals($data, $runner->id($new_id)->getData());
     }
 
     public  function testSession_regenerateSessionId_noLock_noDestroy() {

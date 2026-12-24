@@ -329,6 +329,13 @@ typedef struct clusterReply {
     struct clusterReply **element; /* Array elements */
 } clusterReply;
 
+zend_bool cluster_expect_reply_type(redisCluster *c, REDIS_REPLY_TYPE type);
+
+static inline zend_bool cluster_reply_ok(redisCluster *c) {
+    return cluster_expect_reply_type(c, TYPE_LINE) && c->reply_len == 2 &&
+           !memcmp(c->line_reply, "OK", 2);
+}
+
 /* Direct variant response handler */
 clusterReply *cluster_read_resp(const redisCluster *c, int status_strings);
 clusterReply *cluster_read_sock_resp(RedisSock *redis_sock,

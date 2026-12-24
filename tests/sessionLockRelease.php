@@ -84,7 +84,10 @@ try {
                 if ($args[1] !== $lock || $args[3] !== 'NX')
                     throw new RuntimeException('Invalid lock acquisition');
                 $secret = $args[2];
-                $reply = $scenario === 'busy' ? "$-1\r\n" : "+OK\r\n";
+                if ($scenario === 'set-error')
+                    $reply = "-ERR lock unavailable\r\n";
+                else
+                    $reply = $scenario === 'busy' ? "$-1\r\n" : "+OK\r\n";
                 break;
             case 'GET':
                 if ($args !== ['GET', $key]) throw new RuntimeException('Invalid session read');
