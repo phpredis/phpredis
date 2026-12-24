@@ -44,6 +44,7 @@ PHP_REDIS_API void redis_with_metadata(zval *zdst, zval *zsrc, zend_long length)
 
 PHP_REDIS_API zend_string *redis_pool_spprintf(const RedisSock *redis_sock, const char *fmt, ...);
 
+PHP_REDIS_API zend_bool redis_parse_ull(const char *str, size_t len, uint64_t *val);
 PHP_REDIS_API int redis_sock_parse_len(RedisSock *redis_sock, const char *str, const char *end, long long max, long long *len);
 PHP_REDIS_API int redis_read_mbulk_header(RedisSock *redis_sock, int *nelem);
 PHP_REDIS_API char *redis_sock_read(RedisSock *redis_sock, int *buf_len);

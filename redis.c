@@ -1439,20 +1439,25 @@ PHP_REDIS_API int
 redis_sock_read_multibulk_multi_reply(INTERNAL_FUNCTION_PARAMETERS,
                                       RedisSock *redis_sock, zval *z_tab)
 {
+    int nelem;
 
-    char inbuf[4096];
-    size_t len;
-
-    if (redis_sock_gets(redis_sock, inbuf, sizeof(inbuf) - 1, &len) < 0 ||
-        *inbuf != TYPE_MULTIBULK || atoi(inbuf + 1) < 0
-    ) {
+    if (redis_read_mbulk_header(redis_sock, &nelem) < 0 || nelem < 0) {
         return FAILURE;
     }
 
     // No command issued, return empty immutable array
     if (redis_sock->reply_callback == NULL) {
+        if (nelem != 0) {
+            redis_sock_disconnect(redis_sock, 1, 1);
+            return FAILURE;
+        }
         ZVAL_EMPTY_ARRAY(z_tab);
         return SUCCESS;
+    }
+
+    if ((size_t)nelem != redis_sock->reply_callback_count) {
+        redis_sock_disconnect(redis_sock, 1, 1);
+        return FAILURE;
     }
 
     array_init(z_tab);

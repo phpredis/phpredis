@@ -172,14 +172,36 @@ redis_sock_get_connection_pool(const RedisSock *redis_sock)
     return pool;
 }
 
+PHP_REDIS_API zend_bool
+redis_parse_ull(const char *str, size_t len, uint64_t *val)
+{
+    char *end;
+    unsigned long long n;
+
+    if (len == 0 || str[0] < '0' || str[0] > '9') {
+        return 0;
+    }
+
+    errno = 0;
+    n = strtoull(str, &end, 10);
+    if (errno != 0 || end != str + len) {
+        return 0;
+    }
+
+    *val = n;
+    return 1;
+}
+
 static int redis_sock_response_ok(RedisSock *redis_sock, char *buf, int buf_size) {
     size_t len;
     if (UNEXPECTED(redis_sock_gets(redis_sock, buf, buf_size - 1, &len) < 0)) {
         return 0;
     }
-    if (UNEXPECTED(redis_strncmp(buf, ZEND_STRL("+OK")))) {
-        if (buf[0] == '-') {
+    if (UNEXPECTED(!redis_str_eq(buf, len, ZEND_STRL("+OK")))) {
+        if (len > 0 && buf[0] == '-') {
             redis_sock_set_err(redis_sock, buf + 1, len - 1);
+        } else if (len == 0 || (buf[0] != '+' && buf[0] != ':')) {
+            redis_sock_disconnect(redis_sock, 1, 1);
         }
         return 0;
     }
@@ -542,32 +564,44 @@ redis_sock_read_scan_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     size_t errlen;
 
     /* Our response should have two multibulk replies */
-    if(redis_read_reply_type(redis_sock, &reply_type, &reply_info)<0
-       || reply_type != TYPE_MULTIBULK || reply_info != 2)
+    if (redis_read_reply_type(redis_sock, &reply_type, &reply_info) < 0 ||
+        reply_type != TYPE_MULTIBULK || reply_info != 2)
     {
         if (reply_type == TYPE_ERR) {
             if (redis_sock_gets(redis_sock, err, sizeof(err), &errlen) == 0) {
                 redis_sock_set_err(redis_sock, err, errlen);
             }
+        } else if (!redis_sock_read_failed(redis_sock)) {
+            redis_sock_disconnect(redis_sock, 1, 1);
         }
 
         return -1;
     }
 
     /* The BULK response iterator */
-    if(redis_read_reply_type(redis_sock, &reply_type, &reply_info)<0
-       || reply_type != TYPE_BULK)
+    if (redis_read_reply_type(redis_sock, &reply_type, &reply_info) < 0 ||
+        reply_type != TYPE_BULK)
     {
+        if (!redis_sock_read_failed(redis_sock)) {
+            redis_sock_disconnect(redis_sock, 1, 1);
+        }
         return -1;
     }
 
     /* Attempt to read the iterator */
-    if(!(p_iter = redis_sock_read_bulk_reply(redis_sock, reply_info))) {
+    if (!(p_iter = redis_sock_read_bulk_reply(redis_sock, reply_info))) {
+        if (!redis_sock_read_failed(redis_sock)) {
+            redis_sock_disconnect(redis_sock, 1, 1);
+        }
         return -1;
     }
 
     /* Push the iterator out to the caller */
-    *cursor = strtoull(p_iter, NULL, 10);
+    if (!redis_parse_ull(p_iter, (size_t)reply_info, cursor)) {
+        efree(p_iter);
+        redis_sock_disconnect(redis_sock, 1, 1);
+        return -1;
+    }
     efree(p_iter);
 
     /* Read our actual keys/members/etc differently depending on what kind of
@@ -1044,7 +1078,12 @@ redis_sock_read(RedisSock *redis_sock, int *buf_len)
     size_t len;
 
     *buf_len = 0;
-    if (redis_sock_gets(redis_sock, inbuf, sizeof(inbuf) - 1, &len) < 0 || len < 1) {
+    if (redis_sock_gets(redis_sock, inbuf, sizeof(inbuf) - 1, &len) < 0) {
+        return NULL;
+    }
+    if (len < 1) {
+        redis_sock_disconnect(redis_sock, 1, 1);
+        REDIS_THROW_EXCEPTION("protocol error, empty reply", 0);
         return NULL;
     }
 
@@ -1069,10 +1108,13 @@ redis_sock_read(RedisSock *redis_sock, int *buf_len)
 
         case '*':
             /* For null multi-bulk replies (like timeouts from brpoplpush): */
-            if(len > 2 && memcmp(inbuf + 1, "-1", 2) == 0) {
+            if (len == 3 && memcmp(inbuf + 1, "-1", 2) == 0) {
+                *buf_len = -1;
                 return NULL;
             }
-            REDIS_FALLTHROUGH;
+            redis_sock_disconnect(redis_sock, 1, 1);
+            REDIS_THROW_EXCEPTION("protocol error, unexpected multi-bulk reply", 0);
+            return NULL;
         case '+':
         case ':':
             /* Single Line Reply */
@@ -1225,7 +1267,7 @@ redis_bulk_double_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
         return FAILURE;
     }
 
-    ret = atof(response);
+    ret = zend_strtod(response, NULL);
     efree(response);
     if (redis_sock_is_atomic(redis_sock)) {
         RETVAL_DOUBLE(ret);
@@ -1249,19 +1291,19 @@ redis_type_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
         return FAILURE;
     }
 
-    if (redis_strncmp(response, ZEND_STRL("+string")) == 0) {
+    if (redis_str_eq(response, response_len, ZEND_STRL("+string"))) {
         l = REDIS_STRING;
-    } else if (redis_strncmp(response, ZEND_STRL("+set")) == 0){
+    } else if (redis_str_eq(response, response_len, ZEND_STRL("+set"))) {
         l = REDIS_SET;
-    } else if (redis_strncmp(response, ZEND_STRL("+list")) == 0){
+    } else if (redis_str_eq(response, response_len, ZEND_STRL("+list"))) {
         l = REDIS_LIST;
-    } else if (redis_strncmp(response, ZEND_STRL("+zset")) == 0){
+    } else if (redis_str_eq(response, response_len, ZEND_STRL("+zset"))) {
         l = REDIS_ZSET;
-    } else if (redis_strncmp(response, ZEND_STRL("+hash")) == 0){
+    } else if (redis_str_eq(response, response_len, ZEND_STRL("+hash"))) {
         l = REDIS_HASH;
-    } else if (redis_strncmp(response, ZEND_STRL("+stream")) == 0) {
+    } else if (redis_str_eq(response, response_len, ZEND_STRL("+stream"))) {
         l = REDIS_STREAM;
-    } else if (redis_strncmp(response, ZEND_STRL("+vectorset")) == 0) {
+    } else if (redis_str_eq(response, response_len, ZEND_STRL("+vectorset"))) {
         l = REDIS_VECTORSET;
     } else {
         l = REDIS_NOT_FOUND;
@@ -1331,7 +1373,7 @@ redis_info_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 
     /* Read bulk response */
     if ((response = redis_sock_read(redis_sock, &response_len)) == NULL) {
-        RETVAL_FALSE;
+        REDIS_RESPONSE_ERROR(redis_sock, z_tab);
         return FAILURE;
     }
 
@@ -1364,7 +1406,7 @@ redis_parse_info_response(char *response, zval *z_ret)
 
     ZVAL_FALSE(z_ret);
     if ((p1 = php_strtok_r(response, _NL, &s1)) != NULL) {
-        array_init_size(z_ret, nlines + 1);
+        redis_array_init_reply(z_ret, (long long)nlines + 1);
         do {
             if (*p1 == '#') continue;
             const char *p;
@@ -1378,7 +1420,7 @@ redis_parse_info_response(char *response, zval *z_ret)
                     add_assoc_long_ex(z_ret, p1, p - p1, lval);
                     break;
                 case IS_DOUBLE:
-                    if (dval < HUGE_VAL) {
+                    if (zend_finite(dval)) {
                         add_assoc_double_ex(z_ret, p1, p - p1, dval);
                         break;
                     }
@@ -1401,7 +1443,7 @@ redis_parse_client_info(char *info, zval *z_ret)
 
     ZVAL_FALSE(z_ret);
     if ((p1 = php_strtok_r(info, " ", &s1)) != NULL) {
-        array_init_size(z_ret, nfields + 1);
+        redis_array_init_reply(z_ret, (long long)nfields + 1);
         do {
             const char *p;
             zend_uchar type;
@@ -1414,8 +1456,11 @@ redis_parse_client_info(char *info, zval *z_ret)
                     add_assoc_long_ex(z_ret, p1, p - p1, lval);
                     break;
                 case IS_DOUBLE:
-                    add_assoc_double_ex(z_ret, p1, p - p1, dval);
-                    break;
+                    if (zend_finite(dval)) {
+                        add_assoc_double_ex(z_ret, p1, p - p1, dval);
+                        break;
+                    }
+                    REDIS_FALLTHROUGH;
                 default:
                     add_assoc_string_ex(z_ret, p1, p - p1, p + 1);
                 }
@@ -1436,7 +1481,7 @@ redis_client_info_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 
     /* Make sure we can read the bulk response from Redis */
     if ((resp = redis_sock_read(redis_sock, &resp_len)) == NULL) {
-        RETVAL_FALSE;
+        REDIS_RESPONSE_ERROR(redis_sock, z_tab);
         return FAILURE;
     }
 
@@ -1466,7 +1511,7 @@ redis_client_list_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 
     /* Make sure we can read the bulk response from Redis */
     if ((resp = redis_sock_read(redis_sock, &resp_len)) == NULL) {
-        RETVAL_FALSE;
+        REDIS_RESPONSE_ERROR(redis_sock, z_tab);
         return FAILURE;
     } else if (resp_len > 0) {
         /* Parse it out */
@@ -1492,7 +1537,7 @@ redis_parse_client_list_response(char *response, zval *z_ret)
 
     ZVAL_FALSE(z_ret);
     if ((p = php_strtok_r(response, _NL, &s)) != NULL) {
-        array_init_size(z_ret, nlines + 1);
+        redis_array_init_reply(z_ret, (long long)nlines + 1);
         do {
             zval z_sub;
             redis_parse_client_info(p, &z_sub);
@@ -1645,31 +1690,51 @@ PHP_REDIS_API int
 redis_read_lpos_response(zval *zdst, RedisSock *redis_sock, char reply_type,
                          long long elements, RedisCmdCtx ctx)
 {
-    char inbuf[4096];
-    size_t len;
-    int i;
+    REDIS_REPLY_TYPE ele_type;
+    long long ele_val, i;
 
     if (ctx.mode == REDIS_CTX_DEFAULT) {
-        if (reply_type != TYPE_INT && reply_type != TYPE_BULK)
-            return FAILURE;
-
-        if (elements > -1) {
-            ZVAL_LONG(zdst, elements);
-        } else {
+        if (reply_type == TYPE_INT) {
+            redis_zval_long_long(zdst, elements);
+        } else if (reply_type == TYPE_BULK && elements == -1) {
             REDIS_ZVAL_NULL(redis_sock, zdst);
+        } else {
+            if ((reply_type == TYPE_BULK && elements >= 0) ||
+                (reply_type == TYPE_MULTIBULK && elements > 0))
+            {
+                redis_sock_disconnect(redis_sock, 1, 1);
+            }
+            return FAILURE;
         }
     } else if (ctx.mode == REDIS_CTX_COUNT) {
-        if (reply_type != TYPE_MULTIBULK)
+        if (reply_type != TYPE_MULTIBULK || elements < -1 || elements > INT_MAX) {
+            if (reply_type == TYPE_BULK && elements >= 0) {
+                redis_sock_disconnect(redis_sock, 1, 1);
+            }
             return FAILURE;
+        }
+
+        if (elements < 0) {
+            ZVAL_EMPTY_ARRAY(zdst);
+            return SUCCESS;
+        }
 
         redis_array_init_reply(zdst, elements);
 
-        for (i = 0;  i < elements; ++i) {
-            if (redis_sock_gets(redis_sock, inbuf, sizeof(inbuf), &len) < 0) {
+        for (i = 0; i < elements; ++i) {
+            zval z_ele;
+
+            if (redis_read_reply_type(redis_sock, &ele_type, &ele_val) < 0 ||
+                ele_type != TYPE_INT)
+            {
+                if (!redis_sock_read_failed(redis_sock)) {
+                    redis_sock_disconnect(redis_sock, 1, 1);
+                }
                 zval_ptr_dtor_nogc(zdst);
                 return FAILURE;
             }
-            add_next_index_long(zdst, atol(inbuf + 1));
+            redis_zval_long_long(&z_ele, ele_val);
+            add_next_index_zval(zdst, &z_ele);
         }
     } else {
         ZEND_UNREACHABLE();
@@ -1683,15 +1748,28 @@ PHP_REDIS_API int
 redis_lpos_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
                     zval *z_tab, RedisCmdCtx ctx)
 {
-    char inbuf[1024] = {0};
+    REDIS_REPLY_TYPE reply_type;
+    long long elements;
     int res = SUCCESS;
     zval zdst = {0};
-    size_t len;
 
     /* Attempt to read the LPOS response */
-    if (redis_sock_gets(redis_sock, inbuf, sizeof(inbuf), &len) < 0 ||
-        redis_read_lpos_response(&zdst, redis_sock, *inbuf, atoll(inbuf+1), ctx) < 0)
-    {
+    if (redis_read_reply_type(redis_sock, &reply_type, &elements) < 0) {
+        ZVAL_FALSE(&zdst);
+        res = FAILURE;
+    } else if (reply_type == TYPE_ERR || reply_type == TYPE_LINE) {
+        char line[4096];
+        size_t len;
+
+        if (redis_sock_gets(redis_sock, line, sizeof(line) - 1, &len) == 0 &&
+            reply_type == TYPE_ERR)
+        {
+            redis_sock_set_err(redis_sock, line, len);
+            redis_error_throw(redis_sock);
+        }
+        ZVAL_FALSE(&zdst);
+        res = FAILURE;
+    } else if (redis_read_lpos_response(&zdst, redis_sock, reply_type, elements, ctx) < 0) {
         ZVAL_FALSE(&zdst);
         res = FAILURE;
     }
@@ -1764,20 +1842,44 @@ PHP_REDIS_API int redis_long_response(INTERNAL_FUNCTION_PARAMETERS,
         return FAILURE;
     }
 
-    const int64_t ret = phpredis_atoi64(response + 1);
+    char *endptr;
+    const char *num = response + 1;
+    const size_t num_len = response_len - 1;
+    long long ret;
+    zend_bool overflow;
 
-    /* Values that do not fit a long stay decimal strings, in either direction. */
+    if (num_len == 0 ||
+        ((*num < '0' || *num > '9') &&
+         (*num != '-' || num_len < 2 || num[1] < '0' || num[1] > '9')))
+    {
+        efree(response);
+        redis_sock_disconnect(redis_sock, 1, 1);
+        REDIS_RESPONSE_ERROR(redis_sock, z_tab);
+        return FAILURE;
+    }
+
+    errno = 0;
+    ret = strtoll(num, &endptr, 10);
+    if (endptr != num + num_len) {
+        efree(response);
+        redis_sock_disconnect(redis_sock, 1, 1);
+        REDIS_RESPONSE_ERROR(redis_sock, z_tab);
+        return FAILURE;
+    }
+    overflow = (errno == ERANGE) || ret < ZEND_LONG_MIN || ret > ZEND_LONG_MAX;
+
+    /* Values that do not fit a zend_long stay decimal strings, in either direction. */
     if (redis_sock_is_atomic(redis_sock)) {
-        if (ret < LONG_MIN || ret > LONG_MAX) {
-            RETVAL_STRINGL(response + 1, response_len - 1);
+        if (overflow) {
+            RETVAL_STRINGL(num, num_len);
         } else {
-            RETVAL_LONG((long)ret);
+            RETVAL_LONG((zend_long)ret);
         }
     } else {
-        if (ret < LONG_MIN || ret > LONG_MAX) {
-            add_next_index_stringl(z_tab, response + 1, response_len - 1);
+        if (overflow) {
+            add_next_index_stringl(z_tab, num, num_len);
         } else {
-            add_next_index_long(z_tab, (long)ret);
+            add_next_index_long(z_tab, (zend_long)ret);
         }
     }
 
@@ -1810,9 +1912,18 @@ static void array_zip_values_and_scores(const RedisSock *redis_sock, zval *z_tab
             val = zval_get_tmp_string(zv, &aux);
 
             if (decode == SCORE_DECODE_INT && ZSTR_LEN(val) > 0) {
-                ZVAL_LONG(&zele, atoi(ZSTR_VAL(val)));
+                char *endptr;
+                long long lval;
+
+                errno = 0;
+                lval = strtoll(ZSTR_VAL(val), &endptr, 10);
+                if (errno == 0 && endptr == ZSTR_VAL(val) + ZSTR_LEN(val)) {
+                    redis_zval_long_long(&zele, lval);
+                } else {
+                    ZVAL_LONG(&zele, 0);
+                }
             } else if (decode == SCORE_DECODE_DOUBLE) {
-                ZVAL_DOUBLE(&zele, atof(ZSTR_VAL(val)));
+                ZVAL_DOUBLE(&zele, zend_strtod(ZSTR_VAL(val), NULL));
             } else {
                 ZVAL_ZVAL(&zele, zv, 1, 0);
             }
@@ -2019,6 +2130,7 @@ redis_read_mpop_response(RedisSock *redis_sock, zval *zdst, int elements,
     }
 
     if (UNEXPECTED(elements != 2)) {
+        redis_sock_disconnect(redis_sock, 1, 1);
         php_error_docref(NULL, E_WARNING, "Expected 2 elements in response, got %d", elements);
         return FAILURE;
     }
@@ -2030,6 +2142,9 @@ redis_read_mpop_response(RedisSock *redis_sock, zval *zdst, int elements,
         read_mbulk_header(redis_sock, &elements) < 0 || elements < 0)
     {
         if (key) efree(key);
+        if (!redis_sock_read_failed(redis_sock)) {
+            redis_sock_disconnect(redis_sock, 1, 1);
+        }
         goto fail;
     }
 
@@ -2042,15 +2157,24 @@ redis_read_mpop_response(RedisSock *redis_sock, zval *zdst, int elements,
         int i;
         for (i = 0; i < elements; i++) {
             if (read_mbulk_header(redis_sock, &subele) < 0 || subele != 2) {
+                if (!redis_sock_read_failed(redis_sock)) {
+                    redis_sock_disconnect(redis_sock, 1, 1);
+                }
                 zval_ptr_dtor_nogc(&zele);
                 goto fail;
             }
-            redis_mbulk_reply_loop(redis_sock, &zele, subele, UNSERIALIZE_KEYS);
+            if (redis_mbulk_reply_loop(redis_sock, &zele, subele, UNSERIALIZE_KEYS) == FAILURE) {
+                zval_ptr_dtor_nogc(&zele);
+                goto fail;
+            }
         }
 
         array_zip_values_and_scores(redis_sock, &zele, SCORE_DECODE_DOUBLE);
     } else {
-        redis_mbulk_reply_loop(redis_sock, &zele, elements, UNSERIALIZE_ALL);
+        if (redis_mbulk_reply_loop(redis_sock, &zele, elements, UNSERIALIZE_ALL) == FAILURE) {
+            zval_ptr_dtor_nogc(&zele);
+            goto fail;
+        }
     }
 
     add_next_index_zval(zdst, &zele);
@@ -2099,7 +2223,11 @@ redis_read_geosearch_response(zval *zdst, RedisSock *redis_sock,
     redis_array_init_reply(zdst, elements);
 
     if (options == 0) {
-        redis_mbulk_reply_loop(redis_sock, zdst, elements, UNSERIALIZE_NONE);
+        if (redis_mbulk_reply_loop(redis_sock, zdst, elements, UNSERIALIZE_NONE) == FAILURE) {
+            zval_ptr_dtor_nogc(zdst);
+            ZVAL_FALSE(zdst);
+            return FAILURE;
+        }
     } else {
         redis_array_init_reply(&z_multi_result, elements);
 
@@ -2675,7 +2803,7 @@ redis_read_xinfo_response_depth(RedisSock *redis_sock, zval *z_ret, int elements
         switch (type) {
         case TYPE_BULK:
             if ((data = redis_sock_read_bulk_reply(redis_sock, li)) == NULL) {
-                if (!key) goto failure;
+                if (!key || li != -1) goto failure;
                 add_assoc_null_ex(z_ret, key, len);
                 efree(key);
                 key = NULL;
@@ -2719,6 +2847,7 @@ redis_read_xinfo_response_depth(RedisSock *redis_sock, zval *z_ret, int elements
             }
             break;
         default:
+            redis_sock_disconnect(redis_sock, 1, 1);
             goto failure;
         }
     }
@@ -2756,6 +2885,9 @@ redis_read_vinfo_response(RedisSock *redis_sock, zval *z_ret, long long count) {
             type != TYPE_LINE ||
             redis_sock_gets(redis_sock, kbuf, sizeof(kbuf), &klen) < 0)
         {
+            if (!redis_sock_read_failed(redis_sock)) {
+                redis_sock_disconnect(redis_sock, 1, 1);
+            }
             return FAILURE;
         }
 
@@ -2775,6 +2907,7 @@ redis_read_vinfo_response(RedisSock *redis_sock, zval *z_ret, long long count) {
                 add_assoc_zval_ex(z_ret, kbuf, klen, &zv);
                 break;
             default:
+                redis_sock_disconnect(redis_sock, 1, 1);
                 return FAILURE;
        }
     }
@@ -2846,6 +2979,7 @@ redis_read_vemb_response(RedisSock *redis_sock, zval *z_ret, long long count) {
 
             efree(str);
         } else {
+            redis_sock_disconnect(redis_sock, 1, 1);
             return FAILURE;
         }
     }
@@ -2889,11 +3023,18 @@ redis_read_vlinks_response(RedisSock *redis_sock, zval *z_ret,
     redis_array_init_reply(z_ret, elements);
 
     for (i = 0; i < elements; i++) {
-        if (read_mbulk_header(redis_sock, &links) < 0)
+        if (read_mbulk_header(redis_sock, &links) < 0 || links < 0) {
+            if (!redis_sock_read_failed(redis_sock)) {
+                redis_sock_disconnect(redis_sock, 1, 1);
+            }
             return FAILURE;
+        }
 
         redis_array_init_reply(&z_ele, links);
-        redis_mbulk_reply_loop(redis_sock, &z_ele, links, UNSERIALIZE_KEYS);
+        if (redis_mbulk_reply_loop(redis_sock, &z_ele, links, UNSERIALIZE_KEYS) == FAILURE) {
+            zval_ptr_dtor_nogc(&z_ele);
+            return FAILURE;
+        }
 
         if (ctx.mode == REDIS_CTX_WITHSCORES) {
             array_zip_values_and_scores(redis_sock, &z_ele, SCORE_DECODE_DOUBLE);
@@ -3072,7 +3213,15 @@ redis_read_acl_getuser_reply(RedisSock *redis_sock, zval *zret, long count) {
     zval zv;
     char *key, *val;
     long long vlen;
-    int klen, i;
+    int klen;
+    long i;
+
+    if (count < 0 || count % 2 != 0) {
+        if (count > 0) {
+            redis_sock_disconnect(redis_sock, 1, 1);
+        }
+        return FAILURE;
+    }
 
     for (i = 0; i < count; i += 2) {
         if (!(key = redis_sock_read(redis_sock, &klen)) ||
@@ -3081,19 +3230,31 @@ redis_read_acl_getuser_reply(RedisSock *redis_sock, zval *zret, long count) {
             vlen > INT_MAX)
         {
             if (key) efree(key);
+            if (!redis_sock_read_failed(redis_sock)) {
+                redis_sock_disconnect(redis_sock, 1, 1);
+            }
             return FAILURE;
         }
 
         if (type == TYPE_BULK) {
             if (!(val = redis_sock_read_bulk_reply(redis_sock, (int)vlen))) {
                 efree(key);
+                if (!redis_sock_read_failed(redis_sock)) {
+                    redis_sock_disconnect(redis_sock, 1, 1);
+                }
                 return FAILURE;
             }
             add_assoc_stringl_ex(zret, key, klen, val, vlen);
             efree(val);
         } else {
             redis_array_init_reply(&zv, vlen);
-            redis_mbulk_reply_loop(redis_sock, &zv, (int)vlen, UNSERIALIZE_NONE);
+            if (vlen > 0 &&
+                redis_mbulk_reply_loop(redis_sock, &zv, (int)vlen, UNSERIALIZE_NONE) == FAILURE)
+            {
+                zval_ptr_dtor_nogc(&zv);
+                efree(key);
+                return FAILURE;
+            }
             add_assoc_zval_ex(zret, key, klen, &zv);
         }
 
@@ -3113,14 +3274,33 @@ int redis_acl_custom_reply(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     long long len;
 
     if (redis_read_reply_type(redis_sock, &type, &len) == 0 && type == TYPE_MULTIBULK) {
-        redis_array_init_reply(&zret, len);
-
-        res = cb(redis_sock, &zret, len);
-        if (res == FAILURE) {
-            zval_ptr_dtor_nogc(&zret);
+        if (len < 0) {
             ZVAL_FALSE(&zret);
+        } else {
+            redis_array_init_reply(&zret, len);
+
+            res = cb(redis_sock, &zret, len);
+            if (res == FAILURE) {
+                zval_ptr_dtor_nogc(&zret);
+                ZVAL_FALSE(&zret);
+            }
         }
     } else {
+        if (!redis_sock_read_failed(redis_sock)) {
+            if (type == TYPE_ERR || type == TYPE_LINE) {
+                char line[4096];
+                size_t linelen;
+
+                if (redis_sock_gets(redis_sock, line, sizeof(line) - 1, &linelen) == 0 &&
+                    type == TYPE_ERR)
+                {
+                    redis_sock_set_err(redis_sock, line, linelen);
+                    redis_error_throw(redis_sock);
+                }
+            } else if (!(type == TYPE_BULK && len == -1) && type != TYPE_INT) {
+                redis_sock_disconnect(redis_sock, 1, 1);
+            }
+        }
         ZVAL_FALSE(&zret);
     }
 
@@ -3196,7 +3376,7 @@ redis_1_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     zend_bool ret = 0;
 
     if ((response = redis_sock_read(redis_sock, &response_len)) != NULL) {
-        ret = (response[1] == '1');
+        ret = (response_len == 2 && response[0] == TYPE_INT && response[1] == '1');
         efree(response);
     }
 
@@ -3536,9 +3716,15 @@ redis_check_echo_response(RedisSock *redis_sock, const char *hdr, const char *id
     }
 
     /* Non-sentinel: Read and verify the ID */
-    return *hdr == TYPE_BULK && atoi(hdr + 1) == idlen &&
-           redis_sock_gets_silent(redis_sock, buf, sizeof(buf) - 1, &len) == SUCCESS &&
-           redis_strncmp(buf, id, idlen) == 0;
+    {
+        uint64_t bulk_len;
+
+        return *hdr == TYPE_BULK &&
+               redis_parse_ull(hdr + 1, strlen(hdr + 1), &bulk_len) &&
+               bulk_len == idlen &&
+               redis_sock_gets_silent(redis_sock, buf, sizeof(buf) - 1, &len) == SUCCESS &&
+               len == idlen && memcmp(buf, id, idlen) == 0;
+    }
 }
 
 static int
@@ -4045,7 +4231,11 @@ PHP_REDIS_API int redis_sock_read_multibulk_reply(INTERNAL_FUNCTION_PARAMETERS,
         ZVAL_EMPTY_ARRAY(&z_multi_result);
     } else {
         redis_array_init_reply(&z_multi_result, numElems);
-        redis_mbulk_reply_loop(redis_sock, &z_multi_result, numElems, UNSERIALIZE_ALL);
+        if (redis_mbulk_reply_loop(redis_sock, &z_multi_result, numElems, UNSERIALIZE_ALL) == FAILURE) {
+            zval_ptr_dtor_nogc(&z_multi_result);
+            REDIS_RESPONSE_ERROR(redis_sock, z_tab);
+            return FAILURE;
+        }
     }
 
     REDIS_RETURN_ZVAL(redis_sock, z_tab, z_multi_result);
@@ -4112,7 +4302,7 @@ redis_mbulk_reply_double(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
                 add_next_index_bool(&z_multi_result, 0);
                 continue;
             }
-            add_next_index_double(&z_multi_result, atof(line));
+            add_next_index_double(&z_multi_result, zend_strtod(line, NULL));
             efree(line);
         }
     }
@@ -4142,7 +4332,12 @@ redis_sock_read_zstr(RedisSock *redis_sock, int *buf_len, REDIS_REPLY_TYPE *repl
     size_t len;
 
     *buf_len = 0;
-    if (redis_sock_gets(redis_sock, inbuf, sizeof(inbuf) - 1, &len) < 0 || len < 1) {
+    if (redis_sock_gets(redis_sock, inbuf, sizeof(inbuf) - 1, &len) < 0) {
+        return NULL;
+    }
+    if (len < 1) {
+        redis_sock_disconnect(redis_sock, 1, 1);
+        REDIS_THROW_EXCEPTION("protocol error, empty reply", 0);
         return NULL;
     }
 
@@ -4165,14 +4360,13 @@ redis_sock_read_zstr(RedisSock *redis_sock, int *buf_len, REDIS_REPLY_TYPE *repl
             }
         case '*':
             /* For null multi-bulk replies (like timeouts from brpoplpush): */
-            if (len > 2 && memcmp(inbuf + 1, "-1", 2) == 0) {
+            if (len == 3 && memcmp(inbuf + 1, "-1", 2) == 0) {
+                *buf_len = -1;
                 return NULL;
             }
-            if (len > 1) {
-                *buf_len = len;
-                return zend_string_init(inbuf, len, 0);
-            }
-            REDIS_FALLTHROUGH;
+            redis_sock_disconnect(redis_sock, 1, 1);
+            REDIS_THROW_EXCEPTION("protocol error, unexpected multi-bulk reply", 0);
+            return NULL;
         case '+':
         case ':':
             if (len > 1) {
@@ -4256,30 +4450,36 @@ redis_mbulk_reply_zipped_raw_variant(RedisSock *redis_sock, zval *zret, int coun
         }
 
         if (type == TYPE_BULK) {
-            if (vallen > INT_MAX || (val = redis_sock_read_bulk_reply(redis_sock, (int)vallen)) == NULL) {
-                efree(key);
-                return FAILURE;
-            }
+            if (vallen == -1) {
+                add_assoc_null_ex(zret, key, keylen);
+            } else {
+                if (vallen > INT_MAX || (val = redis_sock_read_bulk_reply(redis_sock, (int)vallen)) == NULL) {
+                    efree(key);
+                    return FAILURE;
+                }
 
-            /* Possibly overkill, but provides really nice types */
-            switch (is_numeric_string(val, vallen, &lval, &dval, 0)) {
-                case IS_LONG:
-                    add_assoc_long_ex(zret, key, keylen, lval);
-                    break;
-                case IS_DOUBLE:
-                    add_assoc_double_ex(zret, key, keylen, dval);
-                    break;
-                default:
-                    add_assoc_stringl_ex(zret, key, keylen, val, vallen);
-            }
+                /* Possibly overkill, but provides really nice types */
+                switch (is_numeric_string(val, vallen, &lval, &dval, 0)) {
+                    case IS_LONG:
+                        add_assoc_long_ex(zret, key, keylen, lval);
+                        break;
+                    case IS_DOUBLE:
+                        add_assoc_double_ex(zret, key, keylen, dval);
+                        break;
+                    default:
+                        add_assoc_stringl_ex(zret, key, keylen, val, vallen);
+                }
 
-            efree(val);
+                efree(val);
+            }
         } else if (type == TYPE_INT) {
             zval zv;
             redis_zval_long_long(&zv, vallen);
             add_assoc_zval_ex(zret, key, keylen, &zv);
         } else {
-            add_assoc_null_ex(zret, key, keylen);
+            efree(key);
+            redis_sock_disconnect(redis_sock, 1, 1);
+            return FAILURE;
         }
 
         efree(key);
@@ -4303,8 +4503,11 @@ redis_mbulk_reply_assoc(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     ZEND_ASSERT(htctx != NULL);
 
     if (read_mbulk_header(redis_sock, &numElems) < 0 ||
-        zend_hash_num_elements(htctx) != numElems)
+        numElems < 0 || zend_hash_num_elements(htctx) != (uint32_t)numElems)
     {
+        if (!redis_sock_read_failed(redis_sock) && numElems > 0) {
+            redis_sock_disconnect(redis_sock, 1, 1);
+        }
         REDIS_RESPONSE_ERROR(redis_sock, z_tab);
         return FAILURE;
     }
@@ -4319,6 +4522,10 @@ redis_mbulk_reply_assoc(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
         if (rresp != NULL) {
             redis_unpack(redis_sock, rresp, len, &zunpacked);
             efree(rresp);
+        } else if (redis_sock_read_failed(redis_sock)) {
+            zend_array_release(htctx);
+            REDIS_RESPONSE_ERROR(redis_sock, z_tab);
+            return FAILURE;
         } else {
             ZVAL_FALSE(&zunpacked);
         }
@@ -5339,6 +5546,7 @@ variant_reply_generic(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
             }
             break;
         default:
+            redis_sock_disconnect(redis_sock, 1, 1);
             zend_throw_exception_ex(redis_exception_ce, 0,
                 "protocol error, got '%c' as reply-type byte\n", reply_type);
             return FAILURE;
