@@ -12,6 +12,9 @@ class PhpSpawner {
         $extensions = array_filter(
             ['igbinary', 'msgpack', 'json', 'redis'],
             function ($module) use ($modules) {
+                if (($module === 'igbinary' || $module === 'msgpack') && !extension_loaded($module))
+                    return false;
+
                 return strpos($modules, $module) === false;
             }
         );
@@ -55,7 +58,8 @@ class PhpSpawner {
             }
         }
 
-        return $cmd . ' ' . __DIR__ . '/' . $script . ' ';
+        // Keep diagnostics out of session data and prevent "headers already sent" errors.
+        return $cmd . ' -ddisplay_errors=stderr ' . __DIR__ . '/' . $script . ' ';
     }
 }
 
@@ -253,6 +257,8 @@ class Runner {
     }
 
     private function buildPhpCmd(string $script, array $args): string {
+        // escapeshellarg() can discard non-ASCII session ID bytes in the C locale.
+        $args['id'] = rawurlencode($args['id']);
         return PhpSpawner::cmd($script) . ' ' . $this->appendCmdArgs($args);
     }
 
@@ -261,7 +267,7 @@ class Runner {
     }
 
     public function output(?int $timeout = NULL): ?string {
-        if ($this->output) {
+        if ($this->output !== NULL) {
             return $this->output;
         }
 

@@ -29,6 +29,36 @@ RedisArray, and RedisSentinel APIs.
   trying more than one formulation. This can be done with `objdump -d` or by
   using specific compiler flags, such as `-S`.
 
+### Commit messages
+
+When committing code, hard-wrap commit message bodies at 80 characters rather
+than relying on display wrapping. Explicit line breaks render more consistently
+across platforms, matching the wrapping often provided by Git editor plugins
+in Vim and Neovim.
+
+### Publishing PECL releases
+
+PECL uploads can reject valid UTF-8 release notes with `SQLSTATE[22007]`,
+`1366 Incorrect string value`, and a reference to `releases.releasenotes`.
+The accompanying "Invalid datetime format" text is misleading: this can be
+a server-side character encoding limitation, not an XML or release date error.
+For 6.4.0RC1, a non-ASCII contributor name triggered this failure; ASCII notes
+allowed the release to be published.
+
+- Keep release notes in `package.xml` ASCII-safe, including the matching notes
+  under `<changelog>`. Use contributors' ASCII GitHub handles when their names
+  contain non-ASCII characters, and use straight quotes and apostrophes.
+- Preserve Unicode names in `CHANGELOG.md`, Git history, and annotated tags;
+  the PECL workaround belongs in the package metadata.
+- XML character references do not work around this issue: the XML parser
+  decodes them back into Unicode before the database insert.
+- After editing `package.xml`, regenerate the upload archive with
+  `pecl package package.xml`. Check the parsed notes inside the resulting
+  archive for non-ASCII characters and verify that the current release notes
+  and their changelog entry agree, allowing for packaging whitespace changes.
+  Valid XML and successful local packaging alone do not guarantee PECL will
+  accept the notes.
+
 ### C style guide
 
 - Do not add casts unless they are required for correctness, ABI compatibility,
@@ -125,6 +155,26 @@ php -n \
 - Session tests can depend on helper scripts and specific `ini` settings. Unless
   you are working on session behavior, do not treat unrelated session setup
   failures as signal for the current change.
+
+#### Variable names and older PHP builds under Valgrind
+
+Prefer descriptive variable names in PHP tests, especially for timing values
+such as `$startTime` and `$endTime`. Keep the `$endTime` names in the standalone
+and cluster tests; do not shorten them back to `$et`.
+
+Older PHP release builds used by CI can hit
+[PHP GH-9068](https://github.com/php/php-src/issues/9068): Valgrind's replacement
+string comparator clobbers registers that the compiled PHP caller expects to
+preserve. The variable name `et` and string literal `'g2'` have the same hash,
+so even `$et = 0; var_dump('g2');` crashes affected PHP 8.2.3 builds under
+Valgrind without PhpRedis loaded. Adding valid userland test code can
+therefore trigger a crash during compilation, before any tests execute.
+
+Longer names avoid this known collision; they do not fix PHP or guarantee that
+other collisions are impossible. For similar failures, reduce the input and
+verify it against the affected CI image before attributing it to this bug.
+Do not suppress errors or disable Valgrind to get a passing run. Rebuilding CI
+PHP with the upstream fix is the permanent solution.
 
 ### Building in a full PHP source tree
 

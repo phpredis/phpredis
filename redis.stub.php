@@ -128,7 +128,9 @@ class Redis {
     public const OPT_PREFIX = UNKNOWN;
 
     /**
-     * Used to set the read timeout for the connection.
+     * Used to set the read timeout for the connection, in seconds. 0 uses PHP's
+     * default_socket_timeout and -1 means no limit, also when it is set on a
+     * connection that is already open.
      *
      * @var int
      * @cvalue REDIS_OPT_READ_TIMEOUT
@@ -260,6 +262,20 @@ class Redis {
      *
      */
     public const SERIALIZER_JSON = UNKNOWN;
+
+#ifdef HAVE_REDIS_PHPSER
+    /**
+     * Sets the serializer to phpser. Note that PhpRedis must be compiled
+     * with phpser support to use this serializer. When `phpser.key` is set,
+     * values are HMAC-signed and a value that fails verification is returned
+     * as `false`.
+     *
+     * @var int
+     * @cvalue REDIS_SERIALIZER_PHPSER
+     *
+     */
+    public const SERIALIZER_PHPSER = UNKNOWN;
+#endif
 
     /**
      * Disables compression.
@@ -609,7 +625,7 @@ class Redis {
      * $redis = new Redis(['host' => '127.0.0.1', 'port' => 6380]);
      *
      */
-    public function __construct(?array $options = null);
+    public function __construct(#[\SensitiveParameter] ?array $options = null);
 
     /**
      * Destructor to clean up the Redis object.
@@ -867,6 +883,52 @@ class Redis {
     public function bitpos(string $key, bool $bit, int $start = 0, int $end = -1, bool $bybit = false): Redis|int|false;
 
     /**
+     * Return absolute bit offsets in an inclusive range (Redis 8.12+).
+     * Bounds use BYTE units by default; negative bounds count from the end.
+     * Options accept 'BYTE', 'BIT', 'ZEROS', and 'LIMIT' => count (zero returns []).
+     * The last unit wins. BYTE limits finish the last byte, returning up to seven extra offsets.
+     *
+     * @param string     $key     The string or bitmap key to read.
+     * @param int        $start   The inclusive start of the range.
+     * @param int        $end     The inclusive end of the range.
+     * @param array|null $options Range units, result limit, and whether to return zero bits.
+     *
+     * @return Redis|array|false Ascending bit offsets, or an empty array for an empty range or missing key.
+     *
+     * @example $redis->bitrangeintarray('bitmap', 0, -1, ['BIT', 'LIMIT' => 10]);
+     */
+    public function bitrangeintarray(string $key, int $start, int $end, ?array $options = null): Redis|array|false;
+
+    /**
+     * Manage Redis 8.12 key eviction protection.
+     *
+     * SET and CLEAR require a directive (NO-EVICT) and return 1 when changed or 0 otherwise.
+     * GET takes no directive and returns the active flags. Missing keys are server errors.
+     * SCAN requires a directive and a null key. It returns a lazy RedisBlessScanIterator of
+     * key names, starting at cursor zero. Keys retain their prefixes and, as with SCAN, may
+     * be returned more than once. Iteration errors throw.
+     * SCAN requires atomic mode both when creating the iterator and fetching pages.
+     * Options accepts ['COUNT' => positive integer] for SCAN only.
+     *
+     * @param string          $command   GET, SET, CLEAR or SCAN.
+     * @param string|int|null $key       Required for SET, CLEAR and GET; omit for SCAN.
+     * @param string|null     $directive The flag to set, clear or scan for (e.g. NO-EVICT).
+     * @param array|null      $options   ['COUNT' => int] for SCAN.
+     *
+     * @return Redis|int|array|RedisBlessScanIterator|false
+     *
+     * @see https://redis.io/docs/latest/commands/bless/
+     *
+     * @example
+     * $redis->bless('SET', 'session:42', 'NO-EVICT');
+     * $redis->bless('GET', 'session:42');
+     * foreach ($redis->bless('SCAN', null, 'NO-EVICT', ['COUNT' => 100]) as $key) {
+     *     echo "$key\n";
+     * }
+     */
+    public function bless(string $command, string|int|null $key = null, ?string $directive = null, ?array $options = null): mixed;
+
+    /**
      * Pop an element off the beginning of a Redis list or lists, potentially blocking up to a specified
      * timeout.  This method may be called in two distinct ways, of which examples are provided below.
      *
@@ -1092,6 +1154,14 @@ class Redis {
     public function close(): bool;
 
     /**
+     * Closes and reopens the connection, restoring authentication and the selected database.
+     * Pending transactions and pipelines are discarded. Client options are preserved.
+     *
+     * @throws RedisException if never connected, explicitly closed, or reconnection fails.
+     */
+    public function reconnect(): bool;
+
+    /**
      * Execute Redis COMMAND subcommands.
      *
      * @see https://redis.io/docs/latest/commands/command/
@@ -1128,13 +1198,16 @@ class Redis {
      * @param int         $port           The Redis server port.  Defaults to
      *                                    6379.
      * @param float       $timeout        The connection timeout in seconds.
-     *                                    Defaults to 0 (no timeout).
+     *                                    Defaults to 0, which uses PHP's
+     *                                    default_socket_timeout.
      * @param string|null $persistent_id  If set, a persistent connection will
      *                                    be made with this ID.
      * @param int         $retry_interval The number of milliseconds to wait
      *                                    between connection attempts.
      * @param float       $read_timeout   The read timeout in seconds.
-     *                                    Defaults to 0 (no timeout).
+     *                                    Defaults to 0, which uses PHP's
+     *                                    default_socket_timeout. -1 means
+     *                                    no limit.
      * @param array|null  $context        An optional stream context to use
      *                                    when connecting.
      *                                    See `\Redis::__construct()` for more
@@ -1154,7 +1227,7 @@ class Redis {
      * }
      */
     public function connect(string $host, int $port = 6379, float $timeout = 0, ?string $persistent_id = null,
-                            int $retry_interval = 0, float $read_timeout = 0, ?array $context = null): bool;
+                            int $retry_interval = 0, float $read_timeout = 0, #[\SensitiveParameter] ?array $context = null): bool;
 
     /**
      * Make a copy of a key.
@@ -1721,7 +1794,7 @@ class Redis {
      * @param float  $radius  The radius of the area to include.
      * @param string $unit    The unit of the provided radius ('m', 'km', 'ft', or 'mi').
      *                        See {@link Redis::geodist} for possible units.
-     * @param array  $options An array of options that modifies how the command behaves.
+     * @param array|null $options An array of options that modifies how the command behaves.
      *                        ```php
      *                        $options = [
      *                            'WITHCOORD', // Return members and their coordinates.
@@ -1742,7 +1815,7 @@ class Redis {
      *
      * @example $redis->georadius('cities', -122.335167, 47.608013, 1000, 'km');
      */
-    public function georadius(string $key, float $lng, float $lat, float $radius, string $unit, array $options = []): mixed;
+    public function georadius(string $key, float $lng, float $lat, float $radius, string $unit, ?array $options = []): mixed;
 
     /**
      * A read-only variant of `GEORADIUS` that may be executed on replicas.
@@ -1754,7 +1827,7 @@ class Redis {
      * $redis->georadius_ro('cities', -122.335167, 47.608013, 100, 'km');
      *
      */
-    public function georadius_ro(string $key, float $lng, float $lat, float $radius, string $unit, array $options = []): mixed;
+    public function georadius_ro(string $key, float $lng, float $lat, float $radius, string $unit, ?array $options = []): mixed;
 
     /**
      * Similar to `GEORADIUS` except it uses a member as the center of the query.
@@ -1764,7 +1837,7 @@ class Redis {
      * @param float  $radius  The radius from the member to include.
      * @param string $unit    The unit of the provided radius
      *                        See {@link Redis::geodist} for possible units.
-     * @param array  $options An array with various options to modify the command's behavior.
+     * @param array|null $options An array with various options to modify the command's behavior.
      *                        See {@link Redis::georadius} for options.
      *
      * @return mixed This command can return various things depending on options.
@@ -1773,7 +1846,7 @@ class Redis {
      *
      * @example $redis->georadiusbymember('cities', 'Seattle', 200, 'mi');
      */
-    public function georadiusbymember(string $key, string $member, float $radius, string $unit, array $options = []): mixed;
+    public function georadiusbymember(string $key, string $member, float $radius, string $unit, ?array $options = []): mixed;
 
     /**
      * This is the read-only variant of `GEORADIUSBYMEMBER` that can be run on replicas.
@@ -1784,7 +1857,7 @@ class Redis {
      * $redis->georadiusbymember_ro('cities', 'Seattle', 200, 'mi');
      *
      */
-    public function georadiusbymember_ro(string $key, string $member, float $radius, string $unit, array $options = []): mixed;
+    public function georadiusbymember_ro(string $key, string $member, float $radius, string $unit, ?array $options = []): mixed;
 
     /**
      * Search a geospatial sorted set for members in various ways.
@@ -1796,7 +1869,7 @@ class Redis {
      *                                  a two-element array representing the width and height of a box
      *                                  to search.
      * @param string          $unit     The unit of our shape.  See {@link Redis::geodist} for possible units.
-     * @param array           $options  See {@link Redis::georadius} for options.  Note that the `STORE`
+     * @param array|null      $options  See {@link Redis::georadius} for options.  Note that the `STORE`
      *                                  options are not allowed for this command.
      *
      * @see https://redis.io/docs/latest/commands/geosearch/
@@ -1805,7 +1878,7 @@ class Redis {
      * $redis->geosearch('cities', 'Seattle', 50, 'km', ['WITHDIST']);
      *
      */
-    public function geosearch(string $key, array|string $position, array|int|float $shape, string $unit, array $options = []): array;
+    public function geosearch(string $key, array|string $position, array|int|float $shape, string $unit, ?array $options = []): array;
 
     /**
      * Search a geospatial sorted set for members within a given area or range, storing the results into
@@ -1819,7 +1892,7 @@ class Redis {
      *                                  a two-element array representing the width and height of a box
      *                                  to search.
      * @param string          $unit     The unit of our shape.  See {@link Redis::geodist} for possible units.
-     * @param array           $options
+     * @param array|null      $options
      *                        ```php
      *                        $options = [
      *                            'ASC',       // Use 'DESC' for descending order.
@@ -1834,7 +1907,7 @@ class Redis {
      * $redis->geosearchstore('west:cities', 'cities', 'Seattle', 50, 'km', ['DESC']);
      *
      */
-    public function geosearchstore(string $dst, string $src, array|string $position, array|int|float $shape, string $unit, array $options = []): Redis|array|int|false;
+    public function geosearchstore(string $dst, string $src, array|string $position, array|int|float $shape, string $unit, ?array $options = []): Redis|array|int|false;
 
     /**
      * Retrieve a string key's value.
@@ -2715,6 +2788,34 @@ class Redis {
     public function incrByFloat(string $key, float $value): Redis|float|false;
 
     /**
+     * Increments the numeric value of a key by a number and optionally sets its expiration time.
+     *
+     * This is an atomic operation combining incrementing with optional upper/lower bounds,
+     * saturation, and expiration control. Returns an array with the new value and the
+     * actual increment applied.
+     *
+     * @param string          $key     The key to increment.
+     * @param int|float|null  $value   The amount to increment by. An int sends BYINT, a float
+     *                                 sends BYFLOAT, and null lets Redis use its default of 1.
+     * @param null|array      $options An optional array of options:
+     *                                 'EX'|'PX'|'EXAT'|'PXAT' => int,
+     *                                 'PERSIST', 'SATURATE', 'ENX' (or as keys => bool),
+     *                                 'LBOUND'|'UBOUND' => int (or int|float when $value is a float).
+     *
+     * @return Redis|array|false  Returns an array of [new_value, actual_increment] or false on error.
+     *
+     * @see https://redis.io/docs/latest/commands/increx/
+     *
+     * @example
+     * $redis->del('mycounter');
+     * $redis->incrEx('mycounter');
+     * $redis->incrEx('mycounter', 5);
+     * $redis->incrEx('mycounter', 1, ['EX' => 100]);
+     * $redis->incrEx('mycounter', 1, ['UBOUND' => 100, 'SATURATE', 'EX' => 60, 'ENX']);
+     */
+    public function incrEx(string $key, int|float|null $value = null, ?array $options = null): Redis|array|false;
+
+    /**
      * Retrieve information about the connected redis-server.  If no arguments are passed to
      * this function, Redis will return every info field.  Alternatively you may pass a specific
      * section you want returned (e.g. 'server', or 'memory') to receive only information pertaining
@@ -3195,7 +3296,7 @@ class Redis {
      * $redis->open('127.0.0.1', 6379);
      *
      */
-    public function open(string $host, int $port = 6379, float $timeout = 0, ?string $persistent_id = null, int $retry_interval = 0, float $read_timeout = 0, ?array $context = null): bool;
+    public function open(string $host, int $port = 6379, float $timeout = 0, ?string $persistent_id = null, int $retry_interval = 0, float $read_timeout = 0, #[\SensitiveParameter] ?array $context = null): bool;
 
     /**
      * Connects to a Redis server creating or reusing a persistent connection.
@@ -3220,7 +3321,7 @@ class Redis {
      *    echo "Could not connect to Redis: ", $ex->getMessage(), "\n";
      * }
      */
-    public function pconnect(string $host, int $port = 6379, float $timeout = 0, ?string $persistent_id = null, int $retry_interval = 0, float $read_timeout = 0, ?array $context = null): bool;
+    public function pconnect(string $host, int $port = 6379, float $timeout = 0, ?string $persistent_id = null, int $retry_interval = 0, float $read_timeout = 0, #[\SensitiveParameter] ?array $context = null): bool;
 
     /**
      * Remove the expiration from a key.
@@ -3368,7 +3469,7 @@ class Redis {
      * $redis->popen('127.0.0.1', 6379, 0.0, 'cache');
      *
      */
-    public function popen(string $host, int $port = 6379, float $timeout = 0, ?string $persistent_id = null, int $retry_interval = 0, float $read_timeout = 0, ?array $context = null): bool;
+    public function popen(string $host, int $port = 6379, float $timeout = 0, ?string $persistent_id = null, int $retry_interval = 0, float $read_timeout = 0, #[\SensitiveParameter] ?array $context = null): bool;
 
     /**
      * Set a key with an expiration time in milliseconds.
@@ -4132,9 +4233,9 @@ class Redis {
      * | --------------- | ---- | ----------- |
      * | OPT_MAX_RETRIES | int  | The maximum number of times Redis will attempt to reconnect if it gets disconnected, before throwing an exception. |
      * | OPT_SCAN        | enum | Redis::SCAN_RETRY, or Redis::SCAN_NORETRY.  Whether PhpRedis should automatically SCAN again when zero keys but a nonzero iterator are returned. |
-     * | OPT_SERIALIZER  | enum | Set the automatic data serializer.<br>`Redis::SERIALIZER_NONE`<br>`Redis::SERIALIZER_PHP`<br>`Redis::SERIALIZER_IGBINARY`<br>`Redis::SERIALIZER_MSGPACK`, `Redis::SERIALIZER_JSON`|
+     * | OPT_SERIALIZER  | enum | Set the automatic data serializer.<br>`Redis::SERIALIZER_NONE`<br>`Redis::SERIALIZER_PHP`<br>`Redis::SERIALIZER_IGBINARY`<br>`Redis::SERIALIZER_MSGPACK`, `Redis::SERIALIZER_JSON`<br>`Redis::SERIALIZER_PHPSER`|
      * | OPT_PREFIX | string | A string PhpRedis will use to prefix every key we read or write. |
-     * | OPT_READ_TIMEOUT | float | How long PhpRedis will block for a response from Redis before throwing a 'read error on connection' exception. |
+     * | OPT_READ_TIMEOUT | float | How long PhpRedis will block for a response from Redis before throwing a 'read error on connection' exception. 0 uses PHP's default_socket_timeout and -1 means no limit, also on a connection that is already open. |
      * | OPT_TCP_KEEPALIVE | bool |   Set or disable TCP_KEEPALIVE on the connection. |
      * | OPT_COMPRESSION | enum | Set the compression algorithm<br>`Redis::COMPRESSION_NONE`<br>`Redis::COMPRESSION_LZF`<br>`Redis::COMPRESSION_LZ4`<br> `Redis::COMPRESSION_ZSTD` |
      * | OPT_REPLY_LITERAL | bool | If set to true, PhpRedis will return the literal string Redis returns for LINE replies (e.g. '+OK'), rather than `true`. |
@@ -4784,6 +4885,23 @@ class Redis {
     public function xack(string $key, string $group, array $ids): int|false;
 
     /**
+     * Acknowledge and conditionally delete one or more stream entries.
+     *
+     * @param string      $key   The stream to modify.
+     * @param string      $group The consumer group to acknowledge entries for.
+     * @param array       $ids   One or more message IDs.
+     * @param string|null $mode  KEEPREF (default) preserves other groups' pending references;
+     *                          DELREF removes them; ACKED deletes only after all groups acknowledge.
+     *
+     * @return Redis|array|false One result per ID: 1 if deleted, -1 if missing,
+     *                          or 2 if acknowledged but retained by ACKED.
+     *                          Returns Redis when queued, or false on failure.
+     *
+     * @see https://redis.io/docs/latest/commands/xackdel/
+     */
+    public function xackdel(string $key, string $group, array $ids, ?string $mode = null): Redis|array|false;
+
+    /**
      * Append a message to a stream.
      *
      * @param string $key        The stream name.
@@ -4856,7 +4974,7 @@ class Redis {
      * @param string $group    Our consumer group.
      * @param string $consumer Our consumer.
      * @param int    $min_idle The minimum idle-time in milliseconds a message must have for ownership to be transferred.
-     * @param array  $options  An options array that modifies how the command operates.
+     * @param array|null $options  An options array that modifies how the command operates.
      *
      *                         ```php
      *                         // IDLE and TIME are mutually exclusive.
@@ -4895,7 +5013,7 @@ class Redis {
      * $pending = $redis->xPending('ships', 'combatants');
      * var_dump($pending);
      */
-    public function xclaim(string $key, string $group, string $consumer, int $min_idle, array $ids, array $options): Redis|array|bool;
+    public function xclaim(string $key, string $group, string $consumer, int $min_idle, array $ids, ?array $options = null): Redis|array|bool;
 
     /**
      * Remove one or more specific IDs from a stream.
@@ -6070,5 +6188,27 @@ class Redis {
 }
 
 
+
+/**
+ * Lazy iterator returned by `Redis::bless('SCAN', ...)` and `RedisCluster::bless('SCAN', ...)`.
+ *
+ * @not-serializable
+ */
+final class RedisBlessScanIterator implements Iterator {
+    /** Returns the current key name, or `null` when the scan has finished. */
+    public function current(): mixed;
+
+    /** Returns the position of the current key, or `null` when the scan has finished. */
+    public function key(): mixed;
+
+    /** Moves to the next key. */
+    public function next(): void;
+
+    /** Restarts the scan if any keys have been consumed. */
+    public function rewind(): void;
+
+    /** Returns whether there is a current key, fetching pages as needed. */
+    public function valid(): bool;
+}
 
 class RedisException extends RuntimeException {}

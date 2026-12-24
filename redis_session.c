@@ -112,8 +112,8 @@ typedef struct {
 
     redis_pool_member *head;
     redis_session_lock_status lock_status;
+    RedisSock *lock_sock; /* Borrowed from the pool member that acquired the lock. */
     zend_bool session_key_missing;
-    int buster;
 } redis_pool;
 
 static void
@@ -195,9 +195,9 @@ static int session_compression_type(void) {
     }
 #endif
 
-    if (strcasecmp(compression, "lzf") ||
-        strcasecmp(compression, "zstd") ||
-        strcasecmp(compression, "lz4"))
+    if (strcasecmp(compression, "lzf") == 0 ||
+        strcasecmp(compression, "zstd") == 0 ||
+        strcasecmp(compression, "lz4") == 0)
     {
         php_error_docref(NULL, E_NOTICE,
             "redis.session.compression: '%s' compression is not available. "
@@ -258,9 +258,9 @@ static int redis_simple_cmd(RedisSock *redis_sock, const char *cmd, int cmdlen,
     return len_written;
 }
 
-static inline int weighted_seed(zend_string *key) {
+static inline unsigned int weighted_seed(zend_string *key) {
     /* In GCC the fast-path is one 32-bit load with a union */
-    union { int pos; } u;
+    union { unsigned int pos; } u;
 
     if (EXPECTED(ZSTR_LEN(key) >= sizeof(u.pos))) {
         memcpy(&u.pos, ZSTR_VAL(key), sizeof(u.pos));
@@ -277,7 +277,7 @@ static inline int weighted_seed(zend_string *key) {
 PHP_REDIS_API redis_pool_member *
 redis_pool_get_sock(redis_pool *pool, zend_string *key) {
     redis_pool_member *rpm;
-    int pos, i;
+    unsigned int pos, i;
 
     /* In the next release, ensure pool->totalWeight > 0 */
     pos = weighted_seed(key) % (pool->totalWeight ? pool->totalWeight : 1);
@@ -349,7 +349,8 @@ static void generate_lock_secret(redis_session_lock_status *status) {
 }
 
 static int
-lock_acquire(RedisSock *redis_sock, redis_session_lock_status *lock_status) {
+lock_acquire(redis_pool *pool, RedisSock *redis_sock) {
+    redis_session_lock_status *lock_status = &pool->lock_status;
     zend_long wait_time, expiry, retries, attempt = 0;
     RedisCmd *cmd;
     int result;
@@ -368,6 +369,8 @@ lock_acquire(RedisSock *redis_sock, redis_session_lock_status *lock_status) {
     retries = zend_ini_long_literal("redis.session.lock_retries");
     if (retries == 0) {
         retries = 100;
+    } else if (retries < -1) {
+        return FAILURE;
     }
 
     /* How long should the lock live (in seconds) */
@@ -395,6 +398,7 @@ lock_acquire(RedisSock *redis_sock, redis_session_lock_status *lock_status) {
 
         if (result == SUCCESS) {
             lock_status->is_locked = 1;
+            pool->lock_sock = redis_sock;
             break;
         } else if (result == FAILURE) {
             /* Network failure */
@@ -473,13 +477,12 @@ get_del_result(RedisSock *redis_sock, const char *reply, int len)
 
     if (reply == NULL) {
         if (redis_sock->err) {
-            php_error_docref(NULL, E_WARNING, "%s", ZSTR_VAL(redis_sock->err));
             nocmd = zend_string_starts_with_cstr(redis_sock->err,
                                                  ZEND_STRL(NOCMD_PFX));
-            redis_sock_clear_err(redis_sock);
         }
         return nocmd ? DEL_NO_CMD : DEL_FAILURE;
-    } else if (len == 4 && !redis_strncmp(reply, ZEND_STRL(":1"))) {
+    } else if (len == 2 && reply[0] == ':' && (reply[1] == '0' || reply[1] == '1')) {
+        /* Either we deleted the lock or we no longer own it. */
         return DEL_SUCCESS;
     } else {
         return DEL_FAILURE;
@@ -581,9 +584,9 @@ static lockDelCmd lock_release_cmd(void) {
 
     if (cmd == NULL) {
         return LOCK_DEL_EVAL;
-    } else if (redis_strncasecmp(cmd, ZEND_STRL("DELEX")) == 0) {
+    } else if (strcasecmp(cmd, "DELEX") == 0) {
         return LOCK_DEL_DELEX;
-    } else if (redis_strncasecmp(cmd, ZEND_STRL("DELIFEQ")) == 0) {
+    } else if (strcasecmp(cmd, "DELIFEQ") == 0) {
         return LOCK_DEL_DELIFEQ;
     }
 
@@ -594,8 +597,11 @@ static void
 lock_release(RedisSock *redis_sock, redis_session_lock_status *status) {
     delResult res = DEL_NO_CMD;
 
-    if (status->lock_key == NULL)
+    if (!status->is_locked || status->lock_key == NULL)
         return;
+
+    /* Don't mistake an earlier command's error for this command's result. */
+    redis_sock_clear_err(redis_sock);
 
     switch (lock_release_cmd()) {
         case LOCK_DEL_DELEX:
@@ -609,8 +615,20 @@ lock_release(RedisSock *redis_sock, redis_session_lock_status *status) {
     }
 
     /* If res == DEL_NO_CMD LUA is selected or the new command didn't exist */
-    if (res == DEL_NO_CMD)
+    if (res == DEL_NO_CMD) {
+        redis_sock_clear_err(redis_sock);
         lock_release_lua(redis_sock, status);
+    } else if (res == DEL_SUCCESS) {
+        status->is_locked = 0;
+    } else {
+        if (redis_sock->err) {
+            php_error_docref(NULL, E_WARNING, "Failed to release session lock: %s",
+                            ZSTR_VAL(redis_sock->err));
+            redis_sock_clear_err(redis_sock);
+        } else {
+            php_error_docref(NULL, E_WARNING, "Failed to release session lock");
+        }
+    }
 }
 
 /* {{{ PS_OPEN_FUNC */
@@ -782,13 +800,11 @@ PS_CLOSE_FUNC(redis)
     redis_pool *pool = PS_GET_MOD_DATA();
 
     if (pool) {
-        if (pool->lock_status.session_key) {
-            redis_pool_member *rpm = redis_pool_get_sock(pool, pool->lock_status.session_key);
-
-            RedisSock *redis_sock = rpm ? rpm->redis_sock : NULL;
-            if (redis_sock) {
-                lock_release(redis_sock, &pool->lock_status);
-            }
+        /* The prefixed session key may hash to a different pool member. */
+        if (pool->lock_status.is_locked && pool->lock_sock &&
+            redis_sock_server_open(pool->lock_sock) == SUCCESS)
+        {
+            lock_release(pool->lock_sock, &pool->lock_status);
         }
 
         redis_pool_free(pool);
@@ -838,14 +854,11 @@ PS_CREATE_SID_FUNC(redis)
             zend_string_release(pool->lock_status.session_key);
         pool->lock_status.session_key = redis_session_key(redis_sock, sid);
 
-        if (lock_acquire(redis_sock, &pool->lock_status) == SUCCESS) {
+        if (lock_acquire(pool, redis_sock) == SUCCESS) {
             return sid;
         }
 
-        zend_string_release(pool->lock_status.session_key);
         zend_string_release(sid);
-
-        sid = NULL;
     }
 
     php_error_docref(NULL, E_WARNING,
@@ -950,7 +963,15 @@ PS_UPDATE_TIMESTAMP_FUNC(redis)
 
     efree(rstr);
 
-    if (missing) {
+    /* Preserve deletions and expirations that occurred after the read. */
+    if (missing && pool->session_key_missing) {
+        /* A read-only session may refresh its TTL, but must not recreate data. */
+        if (zend_ini_long_literal("redis.session.locking_enabled") &&
+            !pool->lock_status.is_locked &&
+            zend_ini_long_literal("redis.session.lock_failure_readonly"))
+        {
+            return SUCCESS;
+        }
         return ps_write_redis(mod_data, key, val, maxlifetime);
     }
 
@@ -994,7 +1015,7 @@ PS_READ_FUNC(redis)
         redis_cmd_cat_zstr(cmd, pool->lock_status.session_key);
     }
 
-    if (lock_acquire(redis_sock, &pool->lock_status) != SUCCESS) {
+    if (lock_acquire(pool, redis_sock) != SUCCESS) {
         if (zend_ini_long_literal("redis.session.lock_failure_readonly")) {
             // opt-in legacy behavior: readonly session
             php_error_docref(NULL, E_WARNING, "Failed to acquire session lock, session will be read only");
@@ -1459,7 +1480,8 @@ PS_UPDATE_TIMESTAMP_FUNC(rediscluster) {
     /* Clean up */
     cluster_free_reply(reply, 1);
 
-    if (missing) {
+    /* Preserve deletions and expirations that occurred after the read. */
+    if (missing && c->session_key_missing) {
         return ps_write_rediscluster(mod_data, key, val, maxlifetime);
     }
 

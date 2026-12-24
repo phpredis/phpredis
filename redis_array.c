@@ -156,6 +156,16 @@ redis_array_get(zval *id)
     return NULL;
 }
 
+static RedisArray *
+redis_array_get_no_args(INTERNAL_FUNCTION_PARAMETERS)
+{
+    if (zend_parse_parameters_none() == FAILURE) {
+        return NULL;
+    }
+
+    return redis_array_get(getThis());
+}
+
 /* {{{ proto RedisArray RedisArray::__construct()
     Public constructor */
 PHP_METHOD(RedisArray, __construct)
@@ -372,7 +382,7 @@ PHP_METHOD(RedisArray, _hosts)
     int i;
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL) {
         RETURN_FALSE;
     }
 
@@ -430,7 +440,7 @@ PHP_METHOD(RedisArray, _function)
 {
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL) {
         RETURN_FALSE;
     }
 
@@ -441,7 +451,7 @@ PHP_METHOD(RedisArray, _distributor)
 {
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL) {
         RETURN_FALSE;
     }
 
@@ -476,7 +486,7 @@ PHP_METHOD(RedisArray, _continuum)
     zval z_ret;
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL) {
         RETURN_FALSE;
     }
 
@@ -517,7 +527,7 @@ multihost_distribute(INTERNAL_FUNCTION_PARAMETERS, const char *method_name)
     zval z_fun;
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL) {
         RETURN_FALSE;
     }
 
@@ -1055,14 +1065,23 @@ ra_generic_del(INTERNAL_FUNCTION_PARAMETERS, char *kw, int kw_len)
         if(ra->index) { /* add MULTI */
             ra_index_multi(&ra->redis[n], MULTI);
             call_user_function(&redis_ce->function_table, &ra->redis[n], &z_fun, &z_ret, 1, &z_argarray);
+            zval_ptr_dtor_nogc(&z_ret);
+            ZVAL_NULL(&z_ret);
             ra_index_del(&z_argarray, &ra->redis[n]); /* use SREM to remove keys from node index */
             ra_index_exec(&ra->redis[n], &z_ret, 0); /* run EXEC */
         } else {
             call_user_function(&redis_ce->function_table, &ra->redis[n], &z_fun, &z_ret, 1, &z_argarray);
         }
-        total += Z_LVAL(z_ret);    /* increment total */
-
         zval_ptr_dtor_nogc(&z_argarray);
+
+        if (Z_TYPE(z_ret) != IS_LONG) {
+            zval_ptr_dtor_nogc(&z_ret);
+            zval_ptr_dtor_nogc(&z_fun);
+            RETVAL_FALSE;
+            goto cleanup;
+        }
+
+        total += Z_LVAL(z_ret);    /* increment total */
         zval_ptr_dtor_nogc(&z_ret);
     }
 
@@ -1217,7 +1236,7 @@ PHP_METHOD(RedisArray, exec)
 {
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL || !ra->z_multi_exec) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL || !ra->z_multi_exec) {
         RETURN_FALSE;
     }
 
@@ -1232,7 +1251,7 @@ PHP_METHOD(RedisArray, discard)
 {
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL || !ra->z_multi_exec) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL || !ra->z_multi_exec) {
         RETURN_FALSE;
     }
 
@@ -1247,7 +1266,7 @@ PHP_METHOD(RedisArray, unwatch)
 {
     RedisArray *ra;
 
-    if ((ra = redis_array_get(getThis())) == NULL || !ra->z_multi_exec) {
+    if ((ra = redis_array_get_no_args(INTERNAL_FUNCTION_PARAM_PASSTHRU)) == NULL || !ra->z_multi_exec) {
         RETURN_FALSE;
     }
 

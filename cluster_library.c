@@ -106,7 +106,6 @@ static int
 cluster_parse_reply_len(redisCluster *c, REDIS_REPLY_TYPE reply_type, size_t line_len)
 {
     char *endptr;
-    long long n;
 
     if (reply_type == TYPE_LINE) {
         c->reply_len = line_len;
@@ -114,7 +113,7 @@ cluster_parse_reply_len(redisCluster *c, REDIS_REPLY_TYPE reply_type, size_t lin
     }
 
     errno = 0;
-    n = strtoll(c->line_reply, &endptr, 10);
+    const long long n = strtoll(c->line_reply, &endptr, 10);
     if (endptr == c->line_reply || *endptr != '\0' || errno == ERANGE) {
     goto failure;
     }
@@ -165,52 +164,66 @@ void cluster_free_reply(clusterReply *reply, int free_data) {
     efree(reply);
 }
 
+/* Read len elements into the multibulk reply r. The element array grows as
+ * elements actually arrive, so a bogus count can't force a huge allocation,
+ * and r->elements only counts elements read so far so cluster_free_reply can
+ * always clean up a partial reply. */
 static int
-cluster_multibulk_resp_recursive(RedisSock *sock, size_t elements,
-                                 clusterReply **element, int status_strings)
+cluster_multibulk_resp_recursive(RedisSock *sock, clusterReply *r, long long len,
+                                 int status_strings, int depth)
 {
-    int i;
+    long long capacity = 0;
     size_t sz;
-    clusterReply *r;
-    long len;
+    clusterReply *e;
+    long long elen;
     char buf[1024];
 
-    for (i = 0; i < elements; i++) {
-        r = element[i] = ecalloc(1, sizeof(clusterReply));
+    for (r->elements = 0; r->elements < len; ) {
+        if (r->elements == capacity) {
+            capacity = capacity ? MIN(len, capacity * 2) : MIN(len, REDIS_REPLY_PRESIZE_MAX);
+            r->element = safe_erealloc(r->element, capacity, sizeof(*r->element), 0);
+        }
+
+        e = r->element[r->elements++] = ecalloc(1, sizeof(*e));
 
         // Bomb out, flag error condition on a communication failure
-        if (redis_read_reply_type(sock, &r->type, &len) < 0) {
+        if (redis_read_reply_type(sock, &e->type, &elen) < 0) {
             return FAILURE;
         }
 
         /* Set our reply len */
-        r->len = len;
+        e->len = elen;
 
-        switch(r->type) {
+        switch(e->type) {
             case TYPE_ERR:
             case TYPE_LINE:
                 if (redis_sock_gets(sock,buf,sizeof(buf),&sz) < 0) {
                     return FAILURE;
                 }
-                r->len = (long long)sz;
-                if (status_strings) r->str = estrndup(buf, r->len);
+                e->len = (long long)sz;
+                if (status_strings) e->str = estrndup(buf, e->len);
                 break;
             case TYPE_INT:
-                r->integer = len;
+                e->integer = elen;
                 break;
             case TYPE_BULK:
-                if (r->len >= 0) {
-                    r->str = redis_sock_read_bulk_reply(sock,r->len);
-                    if (!r->str) {
+                if (e->len >= 0) {
+                    e->str = redis_sock_read_bulk_reply(sock,e->len);
+                    if (!e->str) {
                         return FAILURE;
                     }
                 }
                 break;
             case TYPE_MULTIBULK:
-                r->elements = r->len;
-                if (r->elements > 0) {
-                    r->element = ecalloc(r->len, sizeof(*r->element));
-                    if (cluster_multibulk_resp_recursive(sock, r->elements, r->element, status_strings) < 0) {
+                e->elements = e->len;
+                if (e->elements > 0) {
+                    if (depth >= REDIS_REPLY_MAX_DEPTH) {
+                        redis_reply_depth_exceeded(sock);
+                        return FAILURE;
+                    }
+                    if (cluster_multibulk_resp_recursive(sock, e, e->len,
+                                                         status_strings, depth + 1) < 0)
+                    {
                         return FAILURE;
                     }
                 }
@@ -223,10 +236,10 @@ cluster_multibulk_resp_recursive(RedisSock *sock, size_t elements,
 }
 
 /* Return the socket for a slot and slave index */
-static RedisSock *cluster_slot_sock(redisCluster *c, unsigned short slot,
+static RedisSock *cluster_slot_sock(const redisCluster *c, unsigned short slot,
                                     zend_ulong slaveidx)
 {
-    redisClusterNode *node;
+    const redisClusterNode *node;
 
     /* Return the master if we're not looking for a slave */
     if (slaveidx == 0) {
@@ -245,7 +258,7 @@ static RedisSock *cluster_slot_sock(redisCluster *c, unsigned short slot,
 }
 
 /* Read the response from a cluster */
-clusterReply *cluster_read_resp(redisCluster *c, int status_strings) {
+clusterReply *cluster_read_resp(const redisCluster *c, int status_strings) {
     return cluster_read_sock_resp(c->cmd_sock, c->reply_type,
                                   status_strings ? c->line_reply : NULL,
                                   c->reply_len);
@@ -255,7 +268,7 @@ clusterReply *cluster_read_resp(redisCluster *c, int status_strings) {
  * command and consumed the reply type and meta info (length) */
 clusterReply*
 cluster_read_sock_resp(RedisSock *redis_sock, REDIS_REPLY_TYPE type,
-                       char *line_reply, long long len)
+                       const char *line_reply, long long len)
 {
     clusterReply *r;
 
@@ -284,12 +297,11 @@ cluster_read_sock_resp(RedisSock *redis_sock, REDIS_REPLY_TYPE type,
             break;
         case TYPE_MULTIBULK:
             r->elements = len;
-            if (r->elements > 0) {
-                r->element = ecalloc(len, sizeof(clusterReply*));
-                if (cluster_multibulk_resp_recursive(redis_sock, len, r->element, line_reply != NULL) < 0) {
-                    cluster_free_reply(r, 1);
-                    return NULL;
-                }
+            if (r->elements > 0 &&
+                cluster_multibulk_resp_recursive(redis_sock, r, len, line_reply != NULL, 1) < 0)
+            {
+                cluster_free_reply(r, 1);
+                return NULL;
             }
             break;
         default:
@@ -320,7 +332,7 @@ cluster_sock_live(RedisSock *redis_sock)
 static zend_always_inline zend_bool
 cluster_write_payload(RedisSock *redis_sock, const char *buf, size_t len)
 {
-    ssize_t nwritten = redis_sock_write_raw(redis_sock, buf, len);
+    const ssize_t nwritten = redis_sock_write_raw(redis_sock, buf, len);
     return nwritten >= 0 && nwritten == len;
 }
 
@@ -350,11 +362,19 @@ static int cluster_send_direct(RedisSock *redis_sock, const char *cmd, size_t cm
                                REDIS_REPLY_TYPE type)
 {
     char buf[1024];
+    size_t len;
 
     /* Connect to the socket if we aren't yet and send our command, validate the reply type, and consume the first line */
-    if (!cluster_send_payload(redis_sock, cmd, cmd_len) ||
-        !cluster_validate_reply_type(redis_sock, type) ||
-        !redis_sock_gets_raw(redis_sock, buf, sizeof(buf))) return -1;
+    if (!cluster_send_payload(redis_sock, cmd, cmd_len)) return -1;
+
+    /* A mismatched or incomplete reply leaves unread bytes on the socket.
+     * Leave exceptions to the caller, which may recover by trying another node. */
+    if (!cluster_validate_reply_type(redis_sock, type) ||
+        redis_sock_gets_silent(redis_sock, buf, sizeof(buf), &len) < 0)
+    {
+        redis_sock_disconnect(redis_sock, 1, 1);
+        return -1;
+    }
 
     /* Success! */
     return 0;
@@ -368,13 +388,11 @@ static int cluster_send_asking(RedisSock *redis_sock) {
  * in READONLY mode.  If we can send the command, we flag the socket as being
  * in that mode. */
 static int cluster_send_readonly(RedisSock *redis_sock) {
-    int ret;
-
     /* We don't have to do anything if we're already in readonly mode */
     if (redis_sock->readonly) return 0;
 
     /* Return success if we can send it */
-    ret = cluster_send_direct(redis_sock, ZEND_STRL(RESP_READONLY_CMD), TYPE_LINE);
+    const int ret = cluster_send_direct(redis_sock, ZEND_STRL(RESP_READONLY_CMD), TYPE_LINE);
 
     /* Flag this socket as READONLY if our command worked */
     redis_sock->readonly = !ret;
@@ -409,14 +427,12 @@ static int cluster_send_multi(redisCluster *c, short slot) {
  * failover inside a transaction, as we don't know if the transaction will only
  * be readonly commands, or contain write commands as well */
 PHP_REDIS_API int cluster_send_exec(redisCluster *c, short slot) {
-    int retval;
-
     /* Send exec */
-    retval = cluster_send_slot(c, slot, ZEND_STRL(RESP_EXEC_CMD), TYPE_MULTIBULK);
+    const int retval = cluster_send_slot(c, slot, ZEND_STRL(RESP_EXEC_CMD), TYPE_MULTIBULK);
 
     /* We'll either get a length corresponding to the number of commands sent to
      * this node, or -1 in the case of EXECABORT or WATCH failure. */
-    c->multi_len[slot] = c->reply_len > 0 ? 1 : -1;
+    c->multi_len[c->master[slot]->slot] = c->reply_len > 0 ? 1 : -1;
 
     /* Return our retval */
     return retval;
@@ -486,14 +502,13 @@ static void cluster_dl_add_key(clusterDistList *dl, zend_string *key)
 }
 
 /* Borrow key, retaining an owned prefixed string on success. */
-int cluster_dist_add_key(redisCluster *c, HashTable *ht, zend_string *key)
+int cluster_dist_add_key(const redisCluster *c, HashTable *ht, zend_string *key)
 {
-    short slot;
     clusterDistList *dl;
 
     // Prefix our key and hash it
     key = redis_key_prefix_zstr(c->flags, key);
-    slot = cluster_hash_key_zstr(key);
+    const short slot = cluster_hash_key_zstr(key);
 
     // We can't do this if we don't fully understand the keyspace
     if (c->master[slot] == NULL) {
@@ -587,7 +602,7 @@ unsigned short cluster_hash_key(const char *key, int len) {
     return crc16(key + s + 1, e - s - 1) & REDIS_CLUSTER_MOD;
 }
 
-unsigned short cluster_hash_key_zstr(zend_string *key) {
+unsigned short cluster_hash_key_zstr(const zend_string *key) {
     return cluster_hash_key(ZSTR_VAL(key), ZSTR_LEN(key));
 }
 
@@ -604,7 +619,7 @@ long long mstime(void) {
 }
 
 /* Hash a key from a ZVAL */
-unsigned short cluster_hash_key_zval(zval *z_key) {
+unsigned short cluster_hash_key_zval(const zval *z_key) {
     const char *kptr;
     char buf[255];
     int klen;
@@ -660,7 +675,7 @@ clusterReply* cluster_get_slots(RedisSock *redis_sock)
 {
     clusterReply *r;
     REDIS_REPLY_TYPE type;
-    long len;
+    long long len;
 
     // Send the command to the socket and consume reply type
     if (redis_sock_write(redis_sock, RESP_CLUSTER_SLOTS_CMD,
@@ -684,7 +699,7 @@ clusterReply* cluster_get_slots(RedisSock *redis_sock)
 
 /* Create a cluster node */
 static redisClusterNode*
-cluster_node_create(redisCluster *c, char *host, size_t host_len,
+cluster_node_create(const redisCluster *c, const char *host, size_t host_len,
                     unsigned short port, unsigned short slot, short slave)
 {
     redisClusterNode *node = emalloc(sizeof(redisClusterNode));
@@ -760,15 +775,19 @@ cluster_validate_host(const char *host, size_t len) {
 }
 
 /* Use the output of CLUSTER SLOTS to map our nodes */
-static int cluster_map_slots(redisCluster *c, clusterReply *r) {
+static int cluster_map_slots(redisCluster *c, const clusterReply *r) {
     redisClusterNode *pnode, *master, *slave;
     redisSlotRange range;
     int i,j, klen;
     size_t low, high, hlen, port;
-    clusterReply *r2, *r3;
-    char *host, key[1024];
+    const clusterReply *r2, *r3;
+    const char *host;
+    char key[1024];
 
+    /* This frees every node, so drop slot pointers too.  Slots the new
+     * reply doesn't cover must read as unmapped rather than dangle. */
     zend_hash_clean(c->nodes);
+    memset(c->master, 0, sizeof(c->master));
 
     for (i = 0; i < r->elements; i++) {
         // Inner response
@@ -863,10 +882,9 @@ PHP_REDIS_API void cluster_free_node(redisClusterNode *node) {
 static redisClusterNode *cluster_get_asking_node(redisCluster *c) {
     redisClusterNode *pNode;
     char key[1024];
-    int key_len;
 
     /* Hashed by host:port */
-    key_len = snprintf(key, sizeof(key), "%s:%u", c->redir_host, c->redir_port);
+    const int key_len = snprintf(key, sizeof(key), "%s:%u", c->redir_host, c->redir_port);
 
     /* See if we've already attached to it */
     if ((pNode = zend_hash_str_find_ptr(c->nodes, key, key_len)) != NULL) {
@@ -902,7 +920,8 @@ static void ht_free_node(zval *data) {
 
 /* zend_llist of slot ranges -> persistent array */
 static redisSlotRange *slot_range_list_clone(zend_llist *src, size_t *count) {
-    redisSlotRange *dst, *range;
+    redisSlotRange *dst;
+    const redisSlotRange *range;
     size_t i = 0;
 
     *count = zend_llist_count(src);
@@ -995,7 +1014,8 @@ PHP_REDIS_API
 redisCachedCluster *cluster_cache_create(zend_string *hash, HashTable *nodes) {
     redisCachedCluster *cc;
     redisCachedMaster *cm;
-    redisClusterNode *node, *slave;
+    redisClusterNode *node;
+    const redisClusterNode *slave;
 
     cc = pecalloc(1, sizeof(*cc), 1);
     cc->hash = zend_string_dup(hash, 1);
@@ -1049,7 +1069,7 @@ static void cluster_free_cached_master(redisCachedMaster *cm) {
 }
 
 static redisClusterNode*
-cached_master_clone(redisCluster *c, redisCachedMaster *cm) {
+cached_master_clone(const redisCluster *c, const redisCachedMaster *cm) {
     redisClusterNode *node;
     size_t i;
 
@@ -1080,10 +1100,10 @@ PHP_REDIS_API void cluster_cache_free(redisCachedCluster *rcc) {
 
 /* Initialize cluster from cached slots */
 PHP_REDIS_API
-void cluster_init_cache(redisCluster *c, redisCachedCluster *cc) {
+void cluster_init_cache(redisCluster *c, const redisCachedCluster *cc) {
     RedisSock *sock;
     redisClusterNode *mnode, *slave;
-    redisCachedMaster *cm;
+    const redisCachedMaster *cm;
     char key[HOST_NAME_MAX];
     size_t keylen, i, j, s;
     int *map;
@@ -1124,7 +1144,7 @@ void cluster_init_cache(redisCluster *c, redisCachedCluster *cc) {
 
         /* Attach any slaves */
         for (s = 0; s < cm->slaves; s++) {
-            zend_string *host = cm->slave[s].addr;
+            const zend_string *host = cm->slave[s].addr;
             slave = cluster_node_create(c, ZSTR_VAL(host), ZSTR_LEN(host), cm->slave[s].port, 0, 1);
             cluster_node_add_slave(mnode, slave);
         }
@@ -1144,10 +1164,11 @@ void cluster_init_cache(redisCluster *c, redisCachedCluster *cc) {
  * seeds array and know we have a non-empty array of strings all in
  * host:port format. */
 PHP_REDIS_API void
-cluster_init_seeds(redisCluster *c, zend_string **seeds, uint32_t nseeds)
+cluster_init_seeds(redisCluster *c, zend_string *const *seeds, uint32_t nseeds)
 {
     RedisSock *sock;
-    char *seed, *sep, key[1024];
+    const char *seed, *sep;
+    char key[1024];
     int key_len, i, *map;
 
     /* Get a randomized order to hit our seeds */
@@ -1201,15 +1222,13 @@ PHP_REDIS_API int cluster_map_keyspace(redisCluster *c) {
             mapped = !cluster_map_slots(c, slots);
             // Bin anything mapped, if we failed somewhere
             if (!mapped) {
-                memset(c->master, 0, sizeof(redisClusterNode*)*REDIS_CLUSTER_SLOTS);
+                memset(c->master, 0, sizeof(c->master));
             }
+            cluster_free_reply(slots, 1);
         }
         redis_sock_disconnect(seed, 0, 1);
         if (mapped) break;
     } ZEND_HASH_FOREACH_END();
-
-    // Clean up slots reply if we got one
-    if (slots) cluster_free_reply(slots, 1);
 
     // Throw an exception if we couldn't map
     if (!mapped) {
@@ -1246,16 +1265,15 @@ static int cluster_set_redirection(redisCluster* c, char *msg, int moved)
     if (port - host - 1 >= sizeof(c->redir_host)) return -1;
 
     char *endptr;
-    long slot_val, port_val;
 
     errno = 0;
-    slot_val = strtol(msg, &endptr, 10);
+    const long slot_val = strtol(msg, &endptr, 10);
     if (endptr == msg || errno == ERANGE || slot_val < 0 || slot_val >= REDIS_CLUSTER_SLOTS) {
         return -1;
     }
 
     errno = 0;
-    port_val = strtol(port, &endptr, 10);
+    const long port_val = strtol(port, &endptr, 10);
     if (endptr == port || errno == ERANGE || port_val <= 0 || port_val > 65535) {
         return -1;
     }
@@ -1271,6 +1289,11 @@ static int cluster_set_redirection(redisCluster* c, char *msg, int moved)
     c->redir_port = (unsigned short)port_val;
 
     return 0;
+}
+
+static int cluster_is_reply_type(REDIS_REPLY_TYPE type) {
+    return type == TYPE_LINE || type == TYPE_INT || type == TYPE_ERR ||
+           type == TYPE_BULK || type == TYPE_MULTIBULK;
 }
 
 /* Once we write a command to a node in our cluster, this function will check
@@ -1293,9 +1316,10 @@ static int cluster_check_response(redisCluster *c, REDIS_REPLY_TYPE *reply_type)
     cluster_clear_reply(c);
 
     if (-1 == redis_check_eof(c->cmd_sock, 1, 1) ||
-       EOF == (*reply_type = redis_sock_getc(c->cmd_sock)))
+       EOF == (*reply_type = redis_sock_getc(c->cmd_sock)) ||
+       !cluster_is_reply_type(*reply_type))
     {
-        return -1;
+        goto failure;
     }
 
     // In the event of an ERROR, check if it's a MOVED/ASK error
@@ -1306,7 +1330,7 @@ static int cluster_check_response(redisCluster *c, REDIS_REPLY_TYPE *reply_type)
 
         // Attempt to read the error
         if (redis_sock_gets(c->cmd_sock, inbuf, sizeof(inbuf), &nbytes) < 0) {
-            return -1;
+            goto failure;
         }
 
         // Check for MOVED or ASK redirection
@@ -1323,21 +1347,27 @@ static int cluster_check_response(redisCluster *c, REDIS_REPLY_TYPE *reply_type)
     if (redis_sock_gets(c->cmd_sock,c->line_reply,sizeof(c->line_reply),
                        &sz) < 0)
     {
-        return -1;
+        goto failure;
     }
 
     if (cluster_parse_reply_len(c, *reply_type, sz) == FAILURE) {
-        return -1;
+        goto failure;
     }
 
     // Clear out any previous error, and return that the data is here
     cluster_clear_error(c);
     return 0;
+
+failure:
+    /* The rest of this reply may still arrive, so the next command on this
+     * socket would read it as its own reply. */
+    redis_sock_disconnect(c->cmd_sock, 1, 1);
+    return -1;
 }
 
 /* Disconnect from each node we're connected to */
 PHP_REDIS_API void cluster_disconnect(redisCluster *c, int force) {
-    redisClusterNode *node, *slave;
+    const redisClusterNode *node, *slave;
 
     ZEND_HASH_FOREACH_PTR(c->nodes, node) {
         if (node == NULL) continue;
@@ -1353,6 +1383,78 @@ PHP_REDIS_API void cluster_disconnect(redisCluster *c, int force) {
             } ZEND_HASH_FOREACH_END();
         }
     } ZEND_HASH_FOREACH_END();
+}
+
+/* Give every seed and node our read timeout, applying it at once to the ones
+ * that are connected, as Redis::setOption() does for its stream.  c->waitms
+ * keeps its value: for a negative read timeout the constructor's formula gives
+ * a negative limit, which ends the redirect loop after the first MOVED or ASK. */
+PHP_REDIS_API void cluster_set_read_timeout(redisCluster *c) {
+    const redisClusterNode *node, *slave;
+    RedisSock *seed;
+
+    ZEND_HASH_FOREACH_PTR(c->seeds, seed) {
+        redis_sock_set_read_timeout(seed, c->flags->read_timeout);
+    } ZEND_HASH_FOREACH_END();
+
+    ZEND_HASH_FOREACH_PTR(c->nodes, node) {
+        if (node == NULL) continue;
+
+        redis_sock_set_read_timeout(node->sock, c->flags->read_timeout);
+
+        if (node->slaves) {
+            ZEND_HASH_FOREACH_PTR(node->slaves, slave) {
+                redis_sock_set_read_timeout(slave->sock, c->flags->read_timeout);
+            } ZEND_HASH_FOREACH_END();
+        }
+    } ZEND_HASH_FOREACH_END();
+}
+
+PHP_REDIS_API int cluster_reconnect(redisCluster *c) {
+    const redisClusterNode *node, *slave;
+    RedisSock **socks;
+    size_t count = 0, capacity = zend_hash_num_elements(c->nodes);
+    int ret = SUCCESS;
+
+    ZEND_HASH_FOREACH_PTR(c->nodes, node) {
+        if (node && node->slaves)
+            capacity += zend_hash_num_elements(node->slaves);
+    } ZEND_HASH_FOREACH_END();
+    socks = safe_emalloc(capacity, sizeof(*socks), 0);
+
+    /* Skip ASK-only targets. They are reopened on demand by a later ASK. */
+    ZEND_HASH_FOREACH_PTR(c->nodes, node) {
+        if (node == NULL || !cluster_node_is_master(c, node)) continue;
+        socks[count++] = node->sock;
+        if (node->slaves) {
+            ZEND_HASH_FOREACH_PTR(node->slaves, slave) {
+                if (slave->sock->stream)
+                    socks[count++] = slave->sock;
+            } ZEND_HASH_FOREACH_END();
+        }
+    } ZEND_HASH_FOREACH_END();
+
+    /* Close every old connection before opening any replacement. */
+    cluster_disconnect(c, 1);
+    cluster_clear_error(c);
+    for (size_t i = 0; i < count; i++) {
+        if (redis_sock_reconnect(socks[i]) != SUCCESS) {
+            /* A dropped handshake throws RedisException. Report it as the
+             * documented RedisClusterException, which chains the original
+             * as its previous exception. */
+            if (!EG(exception) ||
+                !instanceof_function(EG(exception)->ce, redis_cluster_exception_ce))
+            {
+                CLUSTER_THROW_EXCEPTION(socks[i]->err ? ZSTR_VAL(socks[i]->err) :
+                                        "Failed to reconnect", 0);
+            }
+            cluster_disconnect(c, 1);
+            ret = FAILURE;
+            break;
+        }
+    }
+    efree(socks);
+    return ret;
 }
 
 /* This method attempts to write our command at random to the master and any
@@ -1430,15 +1532,13 @@ static int cluster_dist_write(redisCluster *c, const char *cmd, size_t sz,
 static int cluster_sock_write(redisCluster *c, const char *cmd, size_t sz,
                               int direct)
 {
-    redisClusterNode *seed_node;
-    RedisSock *redis_sock;
-    int failover, nomaster;
+    const redisClusterNode *seed_node;
 
     /* First try the socket requested */
-    redis_sock = c->cmd_sock;
+    RedisSock *const redis_sock = c->cmd_sock;
 
     /* Readonly is irrelevant if we're not configured to failover */
-    failover = c->readonly && c->failover != REDIS_FAILOVER_NONE ?
+    const int failover = c->readonly && c->failover != REDIS_FAILOVER_NONE ?
         c->failover : REDIS_FAILOVER_NONE;
 
     /* If in ASK redirection, get/create the node for that host:port, otherwise
@@ -1464,7 +1564,7 @@ static int cluster_sock_write(redisCluster *c, const char *cmd, size_t sz,
     } else {
         /* Include or exclude master node depending on failover option and
          * attempt to make our write */
-        nomaster = failover == REDIS_FAILOVER_DISTRIBUTE_SLAVES;
+        const int nomaster = failover == REDIS_FAILOVER_DISTRIBUTE_SLAVES;
         if (!cluster_dist_write(c, cmd, sz, nomaster)) {
             /* We were able to write to a master or slave at random */
             return 0;
@@ -1492,13 +1592,12 @@ static int cluster_sock_write(redisCluster *c, const char *cmd, size_t sz,
 }
 
 /* Helper to find if we've got a host:port mapped in our cluster nodes. */
-static redisClusterNode *cluster_find_node(redisCluster *c, const char *host,
+static redisClusterNode *cluster_find_node(const redisCluster *c, const char *host,
                                            unsigned short port)
 {
-    int key_len;
     char key[1024];
 
-    key_len = snprintf(key,sizeof(key),"%s:%d", host, port);
+    const int key_len = snprintf(key,sizeof(key),"%s:%d", host, port);
 
     return zend_hash_str_find_ptr(c->nodes, key, key_len);
 }
@@ -1526,12 +1625,12 @@ static int cluster_update_slot(redisCluster *c) {
         } else {
             /* If the redirected node is a replica of the previous slot owner, a failover has taken place.
             We must then remap the cluster's keyspace in order to update the cluster's topology. */
-            redisClusterNode *prev_master = cluster_slot(c,c->redir_slot);
+            const redisClusterNode *prev_master = cluster_slot(c,c->redir_slot);
             if (NULL == prev_master->slaves) {
                 CLUSTER_THROW_EXCEPTION("Redis Cluster's master data is incomplete.  Cluster is in invalid state.", 0);
                 return FAILURE;
             }
-            redisClusterNode *slave;
+            const redisClusterNode *slave;
             ZEND_HASH_FOREACH_PTR(prev_master->slaves, slave) {
                 if (slave == NULL) {
                     continue;
@@ -1564,6 +1663,8 @@ static int cluster_update_slot(redisCluster *c) {
         if (!node) {
             node = cluster_node_create(c, c->redir_host, c->redir_host_len,
                 c->redir_port, c->redir_slot, 0);
+            klen = snprintf(key, sizeof(key), "%s:%d", c->redir_host, c->redir_port);
+            zend_hash_str_update_ptr(c->nodes, key, klen, node);
         }
 
         /* Map the slot to this node */
@@ -1583,7 +1684,7 @@ static int cluster_update_slot(redisCluster *c) {
  * have active transactions in progress.  If we can't send DISCARD, we need
  * to disconnect as it would leave us in an undefined state. */
 PHP_REDIS_API int cluster_abort_exec(redisCluster *c) {
-    clusterFoldItem *fi = c->multi_head;
+    const clusterFoldItem *fi = c->multi_head;
 
     /* Loop through our fold items */
     while (fi) {
@@ -1608,7 +1709,7 @@ PHP_REDIS_API int cluster_abort_exec(redisCluster *c) {
 /* Iterate through our slots, looking for the host/port in question.  This
  * should perform well enough as in almost all situations, a few or a few
  * dozen servers will map all the slots */
-PHP_REDIS_API short cluster_find_slot(redisCluster *c, const char *host,
+PHP_REDIS_API short cluster_find_slot(const redisCluster *c, const char *host,
                                unsigned short port)
 {
     int i;
@@ -1631,7 +1732,7 @@ PHP_REDIS_API int
 cluster_send_slot(redisCluster *c, short slot, const char *cmd, int cmd_len,
                   REDIS_REPLY_TYPE rtype)
 {
-    if (!cluster_slot(c, slot)) {
+    if (slot < 0 || slot >= REDIS_CLUSTER_SLOTS || !cluster_slot(c, slot)) {
         zend_throw_exception_ex(redis_cluster_exception_ce, 0,
             "The slot %d is not covered by any node in this cluster", slot);
         return -1;
@@ -1657,8 +1758,17 @@ cluster_send_slot(redisCluster *c, short slot, const char *cmd, int cmd_len,
     c->flags->txBytes += cmd_len;
 
     /* Check our response */
-    if (cluster_check_response(c, &c->reply_type) != 0 ||
-       (rtype != TYPE_EOF && rtype != c->reply_type)) return -1;
+    if (cluster_check_response(c, &c->reply_type) != 0) return -1;
+
+    if (rtype != TYPE_EOF && rtype != c->reply_type) {
+        /* Our caller won't read the payload of a reply it didn't expect */
+        if ((c->reply_type == TYPE_BULK && c->reply_len >= 0) ||
+            (c->reply_type == TYPE_MULTIBULK && c->reply_len > 0))
+        {
+            redis_sock_disconnect(c->cmd_sock, 1, 1);
+        }
+        return -1;
+    }
 
     /* Success */
     return 0;
@@ -1670,9 +1780,8 @@ PHP_REDIS_API short cluster_send_command(redisCluster *c, short slot, const char
                                          int cmd_len)
 {
     int resp, timedout = 0;
-    long msstart;
 
-    if (!cluster_slot(c, slot)) {
+    if (slot < 0 || slot >= REDIS_CLUSTER_SLOTS || !cluster_slot(c, slot)) {
         zend_throw_exception_ex(redis_cluster_exception_ce, 0,
             "The slot %d is not covered by any node in this cluster", slot);
         return -1;
@@ -1685,7 +1794,7 @@ PHP_REDIS_API short cluster_send_command(redisCluster *c, short slot, const char
     c->cmd_sock = cluster_slot_master_sock(c, slot);
 
     /* Get the current time in milliseconds to handle any timeout */
-    msstart = c->waitms ? mstime() : 0;
+    const long long msstart = c->waitms ? mstime() : 0;
 
     /* Our main cluster request/reply loop.  This loop runs until we're able to
      * get a valid reply from a node, hit our "request" timeout, or encounter a
@@ -1728,7 +1837,8 @@ PHP_REDIS_API short cluster_send_command(redisCluster *c, short slot, const char
                if (FAILURE == cluster_update_slot(c)) {
                    return -1;
                }
-               c->cmd_sock = cluster_slot_master_sock(c, slot);
+               /* A failover remap can leave this slot unmapped */
+               c->cmd_sock = cluster_slot(c, slot) ? cluster_slot_master_sock(c, slot) : NULL;
                /* Verify slot is valid after update */
                if (!c->cmd_sock) {
                    CLUSTER_THROW_EXCEPTION("Socket for slot is NULL after MOVED redirection", 0);
@@ -1807,10 +1917,10 @@ PHP_REDIS_API void cluster_bulk_raw_resp(INTERNAL_FUNCTION_PARAMETERS,
 }
 
 static int cluster_bulk_resp_to_zval(redisCluster *c, zval *zdst) {
-    char *resp;
+    zend_string *resp;
 
-    if (c->reply_type != TYPE_BULK ||
-        (resp = redis_sock_read_bulk_reply(c->cmd_sock, c->reply_len)) == NULL)
+    if (c->reply_type != TYPE_BULK || c->reply_len == -1 ||
+        (resp = redis_sock_read_bulk_zstr(c->cmd_sock, c->reply_len)) == NULL)
     {
         if (c->reply_type != TYPE_BULK)
             c->reply_len = 0;
@@ -1818,9 +1928,7 @@ static int cluster_bulk_resp_to_zval(redisCluster *c, zval *zdst) {
         return FAILURE;
     }
 
-    redis_unpack(c->flags, resp, c->reply_len, zdst);
-
-    efree(resp);
+    redis_unpack_zstr(c->flags, resp, zdst);
 
     return SUCCESS;
 }
@@ -1862,7 +1970,6 @@ PHP_REDIS_API void cluster_dbl_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *
                                     RedisCmdCtx ctx)
 {
     char *resp;
-    double dbl;
 
     // Make sure we can read the response
     if (c->reply_type != TYPE_BULK ||
@@ -1872,7 +1979,7 @@ PHP_REDIS_API void cluster_dbl_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *
     }
 
     // Convert to double, free response
-    dbl = atof(resp);
+    const double dbl = atof(resp);
     efree(resp);
 
     CLUSTER_RETURN_DOUBLE(c, dbl);
@@ -1953,7 +2060,7 @@ cluster_geosearch_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     c->cmd_sock->null_mbulk_as_null = c->flags->null_mbulk_as_null;
     if (c->reply_type != TYPE_MULTIBULK ||
         redis_read_geosearch_response(&zret, c->cmd_sock, c->reply_len,
-                                      ctx.mode == REDIS_CTX_GEO_WITHMETA) < 0)
+                                      (uintptr_t)ctx.ptr) < 0)
     {
         ZVAL_FALSE(&zret);
     }
@@ -1990,6 +2097,20 @@ cluster_zadd_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         cluster_long_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
     } else {
         cluster_dbl_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
+    }
+}
+
+/* INCREX replies with [new, applied], as doubles when called with BYFLOAT */
+PHP_REDIS_API void
+cluster_increx_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
+                    RedisCmdCtx ctx)
+{
+    ZEND_ASSERT(ctx.mode == REDIS_CTX_DEFAULT || ctx.mode == REDIS_CTX_INCR);
+
+    if (ctx.mode == REDIS_CTX_DEFAULT) {
+        cluster_variant_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
+    } else {
+        cluster_mbulk_dbl_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
     }
 }
 
@@ -2085,7 +2206,18 @@ cluster_long_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     if (c->reply_type != TYPE_INT) {
         CLUSTER_RETURN_FALSE(c);
     }
+#if SIZEOF_ZEND_LONG < 8
+    /* Out of range values become decimal strings, as in standalone replies. */
+    zval zv;
+    redis_zval_long_long(&zv, c->reply_len);
+    if (cluster_is_atomic(c)) {
+        ZVAL_COPY_VALUE(return_value, &zv);
+    } else {
+        add_next_index_zval(&c->multi_resp, &zv);
+    }
+#else
     CLUSTER_RETURN_LONG(c, c->reply_len);
+#endif
 }
 
 /* TYPE response handler */
@@ -2124,7 +2256,8 @@ PHP_REDIS_API void cluster_sub_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *
                                     RedisCmdCtx ctx)
 {
     subscribeContext *sctx = ctx.ptr;
-    zval z_tab = {0}, *z_tmp, *object = getThis();
+    zval z_tab = {0};
+    const zval *z_tmp, *object = getThis();
     int pull = 0;
 
     ZEND_ASSERT(object != NULL);
@@ -2138,6 +2271,7 @@ PHP_REDIS_API void cluster_sub_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *
         }
 
         if ((z_tmp = zend_hash_index_find(Z_ARRVAL(z_tab), 0)) == NULL ||
+            Z_TYPE_P(z_tmp) != IS_STRING ||
             strcasecmp(Z_STRVAL_P(z_tmp), sctx->kw) != 0
         ) {
             zval_ptr_dtor_nogc(&z_tab);
@@ -2159,12 +2293,13 @@ PHP_REDIS_API void cluster_sub_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *
     /* Multibulk response, {[pattern], type, channel, payload} */
     while (1) {
         /* Arguments */
-        zval *z_type, *z_chan, *z_pat = NULL, *z_data;
+        const zval *z_type, *z_chan, *z_pat = NULL, *z_data;
         int tab_idx = 1, is_pmsg;
 
         // Get the next subscribe response
         if (!cluster_zval_mbulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, 1, mbulk_resp_loop, &z_tab) ||
-            (z_type = zend_hash_index_find(Z_ARRVAL(z_tab), 0)) == NULL
+            (z_type = zend_hash_index_find(Z_ARRVAL(z_tab), 0)) == NULL ||
+            Z_TYPE_P(z_type) != IS_STRING
         ) {
             break;
         }
@@ -2232,8 +2367,9 @@ PHP_REDIS_API void
 cluster_unsub_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                    RedisCmdCtx ctx)
 {
-    subscribeContext *sctx = ctx.ptr;
-    zval z_tab = {0}, *z_chan, *z_flag;
+    const subscribeContext *sctx = ctx.ptr;
+    zval z_tab = {0};
+    const zval *z_chan, *z_flag;
     int pull = 0, argc = sctx->argc;
 
     array_init(return_value);
@@ -2243,7 +2379,8 @@ cluster_unsub_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         // Fail if we didn't get an array or can't find index 1
         if (!cluster_zval_mbulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, pull,
                                      mbulk_resp_loop_raw, &z_tab) ||
-            (z_chan = zend_hash_index_find(Z_ARRVAL(z_tab), 1)) == NULL
+            (z_chan = zend_hash_index_find(Z_ARRVAL(z_tab), 1)) == NULL ||
+            Z_TYPE_P(z_chan) != IS_STRING
         ) {
             zval_ptr_dtor_nogc(&z_tab);
             zval_ptr_dtor_nogc(return_value);
@@ -2252,6 +2389,7 @@ cluster_unsub_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
 
         // Find the flag for this channel/pattern
         if ((z_flag = zend_hash_index_find(Z_ARRVAL(z_tab), 2)) == NULL ||
+            Z_TYPE_P(z_flag) != IS_STRING ||
             Z_STRLEN_P(z_flag) != 2
         ) {
             zval_ptr_dtor_nogc(&z_tab);
@@ -2260,7 +2398,7 @@ cluster_unsub_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         }
 
         // Redis will give us either :1 or :0 here
-        char *flag = Z_STRVAL_P(z_flag);
+        const char *flag = Z_STRVAL_P(z_flag);
 
         // Add result
         add_assoc_bool(return_value, Z_STRVAL_P(z_chan), flag[1] == '1');
@@ -2271,7 +2409,7 @@ cluster_unsub_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
 }
 
 /* Recursive MULTI BULK -> PHP style response handling */
-static void cluster_mbulk_variant_resp(clusterReply *r, int null_mbulk_as_null,
+static void cluster_mbulk_variant_resp(const clusterReply *r, int null_mbulk_as_null,
                                        zval *z_ret)
 {
     zval z_sub_ele;
@@ -2279,7 +2417,8 @@ static void cluster_mbulk_variant_resp(clusterReply *r, int null_mbulk_as_null,
 
     switch(r->type) {
         case TYPE_INT:
-            add_next_index_long(z_ret, r->integer);
+            redis_zval_long_long(&z_sub_ele, r->integer);
+            add_next_index_zval(z_ret, &z_sub_ele);
             break;
         case TYPE_LINE:
             if (r->str) {
@@ -2331,7 +2470,7 @@ cluster_variant_resp_generic(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     if (cluster_is_atomic(c)) {
         switch(r->type) {
             case TYPE_INT:
-                RETVAL_LONG(r->integer);
+                redis_zval_long_long(return_value, r->integer);
                 break;
             case TYPE_ERR:
                 RETVAL_FALSE;
@@ -2368,7 +2507,8 @@ cluster_variant_resp_generic(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     } else {
         switch(r->type) {
             case TYPE_INT:
-                add_next_index_long(&c->multi_resp, r->integer);
+                redis_zval_long_long(&zv, r->integer);
+                add_next_index_zval(&c->multi_resp, &zv);
                 break;
             case TYPE_ERR:
                 add_next_index_bool(&c->multi_resp, 0);
@@ -2408,12 +2548,10 @@ PHP_REDIS_API void
 cluster_zrange_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                     RedisCmdCtx ctx)
 {
-    cluster_cb cb;
-
     ZEND_ASSERT(ctx.mode == REDIS_CTX_DEFAULT || ctx.mode == REDIS_CTX_WITHSCORES);
 
-    cb = ctx.mode == REDIS_CTX_WITHSCORES ? cluster_mbulk_zipdbl_resp :
-                                         cluster_mbulk_resp;
+    const cluster_cb cb = ctx.mode == REDIS_CTX_WITHSCORES ? cluster_mbulk_zipdbl_resp :
+                                                          cluster_mbulk_resp;
 
     cb(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, ctx);
 }
@@ -2422,7 +2560,8 @@ PHP_REDIS_API void
 cluster_variant_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                      RedisCmdCtx ctx)
 {
-    cluster_variant_resp_generic(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, 0, ctx);
+    cluster_variant_resp_generic(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
+                                 ctx.mode == REDIS_CTX_VARIANT_STRINGS, ctx);
 }
 
 PHP_REDIS_API void cluster_variant_raw_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
@@ -2709,7 +2848,7 @@ cluster_vinfo_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         CLUSTER_RETURN_FALSE(c);
     }
 
-    array_init_size(&z_ret, c->reply_len / 2);
+    redis_array_init_reply(&z_ret, c->reply_len / 2);
     if (redis_read_vinfo_response(c->cmd_sock, &z_ret, c->reply_len) != SUCCESS) {
         zval_ptr_dtor_nogc(&z_ret);
         CLUSTER_RETURN_FALSE(c);
@@ -2779,6 +2918,11 @@ cluster_xinfo_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                    RedisCmdCtx ctx)
 {
     zval z_ret;
+
+    if (ctx.mode == REDIS_CTX_VARIANT_STRINGS) {
+        cluster_variant_resp_strings(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, ctx);
+        return;
+    }
 
     array_init(&z_ret);
     if (redis_read_xinfo_response(c->cmd_sock, &z_ret, c->reply_len) != SUCCESS) {
@@ -2881,13 +3025,13 @@ PHP_REDIS_API void cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS,
                                      redisCluster *c, RedisCmdCtx ctx)
 {
     zval *multi_resp = &c->multi_resp;
-    uint8_t flags = c->flags->flags;
+    const uint8_t flags = c->flags->flags;
 
     array_init(multi_resp);
-    clusterFoldItem *fi = c->multi_head;
+    const clusterFoldItem *fi = c->multi_head;
     while (fi) {
         /* Make sure our transaction didn't fail here */
-        if (c->multi_len[fi->slot] > -1) {
+        if (c->multi_len[c->master[fi->slot]->slot] > -1) {
             /* Set the slot where we should look for responses.  We don't allow
              * failover inside a transaction, so it will be the master we have
              * mapped. */
@@ -2920,28 +3064,30 @@ cluster_mbulk_mget_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                         RedisCmdCtx ctx)
 {
     clusterMultiCtx *mctx = ctx.ptr;
+    zval *z_multi = Z_REFVAL(mctx->z_multi);
 
     /* Protect against an invalid response type, -1 response length, and failure
      * to consume the responses. */
     c->cmd_sock->serializer = c->flags->serializer;
     c->cmd_sock->compression = c->flags->compression;
-    short fail = c->reply_type != TYPE_MULTIBULK || c->reply_len == -1 ||
-        mbulk_resp_loop(c->cmd_sock, mctx->z_multi, c->reply_len, redis_empty_ctx) == FAILURE;
+    const short fail = c->reply_type != TYPE_MULTIBULK || c->reply_len == -1 ||
+        mbulk_resp_loop(c->cmd_sock, z_multi, c->reply_len, redis_empty_ctx) == FAILURE;
 
     // If we had a failure, pad results with FALSE to indicate failure.  Non
     // existent keys (e.g. for MGET will come back as NULL)
     if (fail) {
         while (mctx->count--) {
-            add_next_index_bool(mctx->z_multi, 0);
+            add_next_index_bool(z_multi, 0);
         }
     }
 
     // If this is the tail of our multi command, we can set our returns
     if (mctx->last) {
         if (cluster_is_atomic(c)) {
-            RETVAL_ZVAL(mctx->z_multi, 0, 1);
+            RETVAL_ZVAL(z_multi, 1, 0);
         } else {
-            add_next_index_zval(&c->multi_resp, mctx->z_multi);
+            Z_ADDREF_P(z_multi);
+            add_next_index_zval(&c->multi_resp, z_multi);
         }
 
     }
@@ -2952,7 +3098,8 @@ PHP_REDIS_API void
 cluster_msetnx_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                     RedisCmdCtx ctx)
 {
-    clusterMultiCtx *mctx = ctx.ptr;
+    const clusterMultiCtx *mctx = ctx.ptr;
+    zval *z_multi = Z_REFVAL(mctx->z_multi);
     int real_argc = mctx->count/2;
 
     // Protect against an invalid response type
@@ -2960,22 +3107,23 @@ cluster_msetnx_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         php_error_docref(0, E_WARNING,
             "Invalid response type for MSETNX");
         while (real_argc--) {
-            add_next_index_bool(mctx->z_multi, 0);
+            add_next_index_bool(z_multi, 0);
         }
         return;
     }
 
     // Response will be 1/0 per key, so the client can match them up
     while (real_argc--) {
-        add_next_index_long(mctx->z_multi, c->reply_len);
+        add_next_index_long(z_multi, c->reply_len);
     }
 
     // Set return value if it's our last response
     if (mctx->last) {
         if (cluster_is_atomic(c)) {
-            RETVAL_ZVAL(mctx->z_multi, 0, 0);
+            RETVAL_ZVAL(z_multi, 1, 0);
         } else {
-            add_next_index_zval(&c->multi_resp, mctx->z_multi);
+            Z_ADDREF_P(z_multi);
+            add_next_index_zval(&c->multi_resp, z_multi);
         }
     }
 }
@@ -2984,23 +3132,29 @@ cluster_msetnx_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
 PHP_REDIS_API void
 cluster_del_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c, RedisCmdCtx ctx)
 {
-    clusterMultiCtx *mctx = ctx.ptr;
+    const clusterMultiCtx *mctx = ctx.ptr;
+    zval *z_multi = Z_REFVAL(mctx->z_multi);
 
-    // If we get an invalid reply, inform the client
+    /* Skip invalid replies but still finalize if this is the last node, so
+     * the caller always gets a value. The running total is never negative,
+     * so the subtraction below cannot overflow. */
     if (c->reply_type != TYPE_INT) {
         php_error_docref(0, E_WARNING,
             "Invalid reply type returned for DEL command");
-        return;
+    } else if (c->reply_len < 0 ||
+               c->reply_len > ZEND_LONG_MAX - Z_LVAL_P(z_multi))
+    {
+        php_error_docref(0, E_WARNING,
+            "Invalid integer reply returned for DEL command");
+    } else {
+        Z_LVAL_P(z_multi) += c->reply_len;
     }
-
-    // Increment by the number of keys deleted
-    Z_LVAL_P(mctx->z_multi) += c->reply_len;
 
     if (mctx->last) {
         if (cluster_is_atomic(c)) {
-            ZVAL_LONG(return_value, Z_LVAL_P(mctx->z_multi));
+            ZVAL_LONG(return_value, Z_LVAL_P(z_multi));
         } else {
-            add_next_index_long(&c->multi_resp, Z_LVAL_P(mctx->z_multi));
+            add_next_index_long(&c->multi_resp, Z_LVAL_P(z_multi));
         }
     }
 }
@@ -3009,23 +3163,23 @@ cluster_del_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c, RedisCmdCtx ctx)
 PHP_REDIS_API void cluster_mset_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                                      RedisCmdCtx ctx)
 {
-    clusterMultiCtx *mctx = ctx.ptr;
+    const clusterMultiCtx *mctx = ctx.ptr;
+    zval *z_multi = Z_REFVAL(mctx->z_multi);
 
     // If we get an invalid reply type something very wrong has happened,
     // and we have to abort.
     if (c->reply_type != TYPE_LINE) {
         php_error_docref(0, E_ERROR,
             "Invalid reply type returned for MSET command");
-        zval_ptr_dtor_nogc(mctx->z_multi);
         RETURN_FALSE;
     }
 
     // Set our return if it's the last call
     if (mctx->last) {
         if (cluster_is_atomic(c)) {
-            ZVAL_BOOL(return_value, zend_is_true(mctx->z_multi));
+            ZVAL_BOOL(return_value, zend_is_true(z_multi));
         } else {
-            add_next_index_bool(&c->multi_resp, zend_is_true(mctx->z_multi));
+            add_next_index_bool(&c->multi_resp, zend_is_true(z_multi));
         }
     }
 }
@@ -3099,7 +3253,7 @@ static int mbulk_resp_loop_dbl(RedisSock *redis_sock, zval *z_result,
         if (line != NULL) {
             add_next_index_double(z_result, atof(line));
             efree(line);
-        } else if (EG(exception)) {
+        } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
         } else {
             add_next_index_bool(z_result, 0);
@@ -3118,13 +3272,16 @@ static int mbulk_resp_loop_raw(RedisSock *redis_sock, zval *z_result,
 
     // Iterate over the number we have
     while (count--) {
-        // Read the line, which should never come back null
         line = redis_sock_read(redis_sock, &line_len);
-        if (line == NULL) return FAILURE;
-
-        // Add to our result array
-        add_next_index_stringl(z_result, line, line_len);
-        efree(line);
+        if (line != NULL) {
+            add_next_index_stringl(z_result, line, line_len);
+            efree(line);
+        } else if (redis_sock_read_failed(redis_sock)) {
+            return FAILURE;
+        } else {
+            /* NULL elements (e.g. GEOHASH misses): keep draining the reply */
+            add_next_index_bool(z_result, 0);
+        }
     }
 
     // Success!
@@ -3135,20 +3292,19 @@ static int mbulk_resp_loop_raw(RedisSock *redis_sock, zval *z_result,
 static int mbulk_resp_loop(RedisSock *redis_sock, zval *z_result,
                            long long count, RedisCmdCtx ctx)
 {
-    char *line;
+    zend_string *line;
     int line_len;
 
     /* Iterate over the lines we have to process */
     while (count--) {
         /* Read our line */
-        line = redis_sock_read(redis_sock, &line_len);
+        line = redis_sock_read_zstr(redis_sock, &line_len, NULL);
 
         if (line != NULL) {
             zval z_unpacked;
-            redis_unpack(redis_sock, line, line_len, &z_unpacked);
+            redis_unpack_zstr(redis_sock, line, &z_unpacked);
             add_next_index_zval(z_result, &z_unpacked);
-            efree(line);
-        } else if (EG(exception)) {
+        } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
         } else {
             add_next_index_bool(z_result, 0);
@@ -3222,7 +3378,8 @@ static int mbulk_resp_loop_zipdbl(RedisSock *redis_sock, zval *z_result,
             } else {
                 zval zv, *z = &zv;
                 redis_unpack(redis_sock,key,key_len, z);
-                zend_string *tmp, *zstr = zval_get_tmp_string(z, &tmp);
+                zend_string *tmp;
+                const zend_string *zstr = zval_get_tmp_string(z, &tmp);
                 add_assoc_double_ex(z_result, ZSTR_VAL(zstr), ZSTR_LEN(zstr), atof(line));
                 zend_tmp_string_release(tmp);
                 zval_ptr_dtor_nogc(z);
@@ -3232,7 +3389,7 @@ static int mbulk_resp_loop_zipdbl(RedisSock *redis_sock, zval *z_result,
                 key = NULL;
                 efree(line);
             }
-        } else if (EG(exception)) {
+        } else if (redis_sock_read_failed(redis_sock)) {
             if (key) efree(key);
             return FAILURE;
         }
@@ -3255,7 +3412,7 @@ static int mbulk_resp_loop_assoc(RedisSock *redis_sock, zval *z_result,
         if (line != NULL) {
             redis_unpack(redis_sock, line, line_len, &z_unpacked);
             efree(line);
-        } else if (EG(exception)) {
+        } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
         } else {
             ZVAL_FALSE(&z_unpacked);
@@ -3286,7 +3443,7 @@ void free_seed_array(zend_string **seeds, uint32_t nseeds) {
 static zend_string **get_valid_seeds(HashTable *input, uint32_t *nseeds) {
     HashTable *valid;
     uint32_t count, idx = 0;
-    zval *z_seed;
+    const zval *z_seed;
     zend_string *zkey, **seeds = NULL;
 
     /* Short circuit if we don't have any seeds */
@@ -3364,8 +3521,8 @@ cluster_validate_args(double timeout, double read_timeout, HashTable *seeds,
 
 /* Helper function to compare to host:port seeds */
 static int cluster_cmp_seeds(const void *a, const void *b) {
-    zend_string *za = *(zend_string **)a;
-    zend_string *zb = *(zend_string **)b;
+    const zend_string *za = *(zend_string *const *)a;
+    const zend_string *zb = *(zend_string *const *)b;
     return strcmp(ZSTR_VAL(za), ZSTR_VAL(zb));
 }
 
@@ -3409,7 +3566,7 @@ zend_string *cluster_hash_seeds(zend_string **seeds, uint32_t count) {
 }
 
 PHP_REDIS_API redisCachedCluster *cluster_cache_load(zend_string *hash) {
-    zend_resource *le;
+    const zend_resource *le;
 
     /* Look for cached slot information */
     le = zend_hash_find_ptr(&EG(persistent_list), hash);
@@ -3434,7 +3591,7 @@ PHP_REDIS_API void cluster_cache_store(zend_string *hash, HashTable *nodes) {
     zend_register_persistent_resource_ex(cc->hash, cc, le_cluster_slot_cache);
 }
 
-void cluster_cache_clear(redisCluster *c)
+void cluster_cache_clear(const redisCluster *c)
 {
     if (c->cache_key) {
         zend_hash_del(&EG(persistent_list), c->cache_key);

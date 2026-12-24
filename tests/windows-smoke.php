@@ -26,11 +26,37 @@ foreach (['redis', 'rediscluster'] as $handler) {
 }
 
 // The first Windows package has no optional serializer/compression dependencies.
-foreach (['SERIALIZER_IGBINARY', 'SERIALIZER_MSGPACK', 'COMPRESSION_LZF',
-          'COMPRESSION_LZ4', 'COMPRESSION_ZSTD'] as $constant) {
+foreach (['SERIALIZER_IGBINARY', 'SERIALIZER_MSGPACK', 'SERIALIZER_PHPSER',
+          'COMPRESSION_LZF', 'COMPRESSION_LZ4', 'COMPRESSION_ZSTD'] as $constant) {
     if (defined("Redis::$constant")) {
         throw new RuntimeException("Unexpected optional feature $constant");
     }
+}
+
+// Windows x64 has a 32-bit C long, but RESP integers and PHP ints are 64-bit.
+$server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+if ($server === false) {
+    throw new RuntimeException("Unable to create reply fixture: $errstr");
+}
+$peer = null;
+try {
+    [$host, $port] = explode(':', stream_socket_get_name($server, false));
+    $client = new Redis();
+    $client->connect($host, (int)$port, 1, null, 0, 1);
+    $peer = stream_socket_accept($server, 1);
+    if ($peer === false) {
+        throw new RuntimeException('Unable to accept reply fixture connection');
+    }
+    $reply = ":3000000000\r\n*2\r\n:9223372036854775807\r\n:-9223372036854775808\r\n";
+    if (fwrite($peer, $reply) !== strlen($reply) ||
+        $client->rawCommand('PING') !== 3000000000 ||
+        $client->rawCommand('PING') !== [PHP_INT_MAX, PHP_INT_MIN]) {
+        throw new RuntimeException('Signed 64-bit integer reply decoding failed');
+    }
+} finally {
+    unset($client);
+    if (is_resource($peer)) fclose($peer);
+    fclose($server);
 }
 
 echo 'Redis ', phpversion('redis'), " Windows package smoke test passed\n";
