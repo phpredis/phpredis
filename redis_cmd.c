@@ -350,6 +350,8 @@ void redis_cmd_cat_double(RedisCmd *cmd, double dval) {
 void redis_cmd_cat_zval_zstr(RedisCmd *cmd, zval *zv) {
     zend_string *zstr, *tmp;
 
+    ZVAL_DEREF(zv);
+
     switch (Z_TYPE_P(zv)) {
         case IS_FALSE:
             redis_cmd_cat_str(cmd, ZEND_STRL("0"));
@@ -374,6 +376,8 @@ void redis_cmd_cat_zval(RedisCmd *cmd, zval *zv) {
     int valfree;
     size_t len;
     char *str;
+
+    ZVAL_DEREF(zv);
 
     if (UNEXPECTED(cmd->redis_sock == NULL)) {
         redis_cmd_cat_zval_zstr(cmd, zv);
@@ -426,10 +430,16 @@ redis_cmd_vfmt(RedisSock *redis_sock, const char *kw, size_t kw_len,
             case 'k':
                 str = va_arg(ap, char*);
                 len = va_arg(ap, size_t);
-                redis_cmd_cat_key_str(ret, str, len);
+                if (!redis_cmd_cat_key_str(ret, str, len)) {
+                    redis_cmd_free_ex(ret, 1);
+                    return NULL;
+                }
                 break;
             case 'K':
-                redis_cmd_cat_key_zstr(ret, va_arg(ap, zend_string*));
+                if (!redis_cmd_cat_key_zstr(ret, va_arg(ap, zend_string*))) {
+                    redis_cmd_free_ex(ret, 1);
+                    return NULL;
+                }
                 break;
             case 'v':
                 redis_cmd_cat_zval(ret, va_arg(ap, zval*));

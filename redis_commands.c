@@ -57,7 +57,7 @@ typedef struct geoOptions {
     int withcoord;
     int withdist;
     int withhash;
-    long count;
+    zend_long count;
     zend_bool any;
     geoSortType sort;
     geoStoreType store;
@@ -551,6 +551,7 @@ redis_failover_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
             if (zkey != NULL) {
                 ZVAL_DEREF(z_ele);
                 if (zend_string_equals_literal_ci(zkey, "host")) {
+                    if (host) zend_string_release(host);
                     host = zval_get_string(z_ele);
                 } else if (zend_string_equals_literal_ci(zkey, "port")) {
                     port = zval_get_long(z_ele);
@@ -661,8 +662,8 @@ void redis_scan_cmd_append(RedisCmd *cmd, uint64_t cursor, const char *pat,
 /* Cluster key scans prefix and hash the key, including an empty key. */
 RedisCmd *
 redis_fmt_scan_cmd(RedisSock *redis_sock, REDIS_SCAN_TYPE type, const char *key,
-                   int key_len, uint64_t it, const char *pat, int pat_len,
-                   long count)
+                   size_t key_len, uint64_t it, const char *pat, size_t pat_len,
+                   zend_long count)
 {
     RedisCmd *cmd = redis_scan_cmd_create(redis_sock, type);
 
@@ -711,9 +712,7 @@ static void redis_get_zcmd_options(redisZcmdOptions *dst, const zval *src, int f
                 } else {
                     php_error_docref(NULL, E_WARNING, "LIMIT offset and count must be an array with twe elements");
                 }
-            } else if ((flags & REDIS_ZCMD_HAS_AGGREGATE && zend_string_equals_literal_ci(key, "AGGREGATE")) &&
-                       Z_TYPE_P(zv) == IS_STRING)
-            {
+            } else if ((flags & REDIS_ZCMD_HAS_AGGREGATE) && zend_string_equals_literal_ci(key, "AGGREGATE")) {
                 if (Z_TYPE_P(zv) != IS_STRING || (!zend_string_equals_literal_ci(Z_STR_P(zv), "SUM") &&
                                                   !zend_string_equals_literal_ci(Z_STR_P(zv), "MIN") &&
                                                   !zend_string_equals_literal_ci(Z_STR_P(zv), "MAX") &&
@@ -780,7 +779,6 @@ static void redis_copy_fp32(char *dst, float src) {
 static int redis_get_zcmd_flags(const char *kw, size_t kw_len) {
     if (redis_str_ieq(kw, kw_len, ZEND_STRL("ZRANGESTORE"))) {
         return REDIS_ZCMD_HAS_DST_KEY |
-               REDIS_ZCMD_HAS_WITHSCORES |
                REDIS_ZCMD_HAS_BY_LEX_SCORE |
                REDIS_ZCMD_HAS_REV |
                REDIS_ZCMD_HAS_LIMIT;
@@ -1153,7 +1151,7 @@ redis_zrandmember_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
     HashTable *opts = NULL;
     RedisCmd *cmd;
     RedisCtxMode mode = REDIS_CTX_STRING;
-    int count = 0;
+    zend_long count = 0;
     zval *z_ele;
 
     ZEND_PARSE_PARAMETERS_START(1, 2)
@@ -1553,7 +1551,7 @@ redis_subscribe_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, const c
 {
     zval *z_arr, *z_chan;
     HashTable *ht_chan;
-    unsigned short shardslot = REDIS_CLUSTER_SLOTS;
+    zend_bool is_shard = redis_str_ieq(kw, kw_len, ZEND_STRL("SSUBSCRIBE"));
     RedisCmd *cmd;
     subscribeContext *sctx;
     zend_fcall_info_cache fcc;
@@ -1574,28 +1572,15 @@ redis_subscribe_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, const c
     sctx->cb.fci_cache = fcc;
     sctx->argc = zend_hash_num_elements(ht_chan);
 
-    if (strcasecmp(kw, "ssubscribe") == 0) {
-        zend_hash_internal_pointer_reset(ht_chan);
-        if ((z_chan = zend_hash_get_current_data(ht_chan)) == NULL) {
-            php_error_docref(NULL, E_WARNING, "Internal Zend HashTable error");
-            efree(sctx);
-            return NULL;
-        }
-        shardslot = cluster_hash_key_zval(z_chan);
-    }
-
     // Start command construction
     cmd = redis_cmd_create(redis_sock, kw, kw_len);
 
     // Iterate over channels
     ZEND_HASH_FOREACH_VAL(ht_chan, z_chan) {
-        if (shardslot == REDIS_CLUSTER_SLOTS) {
+        if (!is_shard) {
             /* Global Pub/Sub channels and patterns can span hash slots. */
             redis_cmd_cat_channel_zval(cmd, z_chan);
-        } else if (!redis_cmd_cat_key_zval(cmd, z_chan) ||
-            (redis_sock->type == REDIS_SOCK_CLUSTER &&
-             shardslot != REDIS_CLUSTER_SLOTS && cmd->slot != shardslot))
-        {
+        } else if (!redis_cmd_cat_key_zval(cmd, z_chan)) {
             php_error_docref(NULL, E_WARNING, "All shard channels needs to belong to a single slot");
             redis_cmd_free(cmd);
             efree(sctx);
@@ -1605,9 +1590,7 @@ redis_subscribe_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, const c
 
     redis_cmd_set_ctx_ex(cmd, sctx, redis_cmd_ctx_efree);
 
-    if (shardslot != REDIS_CLUSTER_SLOTS) {
-        cmd->slot = shardslot;
-    } else {
+    if (!is_shard) {
         // Pick a slot at random
         redis_cmd_randslot(cmd);
     }
@@ -1736,7 +1719,8 @@ RedisCmd *redis_eval_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, co
     redis_cmd_cat_long(cmd, num_keys);
 
     ZEND_HASH_FOREACH_VAL(ht, zv) {
-        if (num_keys-- > 0) {
+        if (num_keys > 0) {
+            num_keys--;
             redis_cmd_try_cat_key_zval(cmd, zv);
         } else {
             redis_cmd_cat_zval_zstr(cmd, zv);
@@ -1963,8 +1947,8 @@ redis_mpop_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, const char *
     /* Sanity check on our keyword */
     ZEND_ASSERT(kw != NULL && *kw != '\0' && *(kw+1) != '\0');
 
-    const int blocking = tolower(*kw) == 'b';
-    const int is_zmpop = tolower(kw[blocking]) == 'z';
+    const int blocking = tolower((unsigned char)*kw) == 'b';
+    const int is_zmpop = tolower((unsigned char)kw[blocking]) == 'z';
 
     ZEND_PARSE_PARAMETERS_START(2 + blocking, 3 + blocking) {
         if (blocking) {
@@ -2176,9 +2160,18 @@ RedisCmd *redis_waitaof_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
 static int redis_try_get_expiry(zval *zv, zend_long *lval) {
     double dval;
 
-    /* Success on an actual long or double */
-    if (Z_TYPE_P(zv) == IS_LONG || Z_TYPE_P(zv) == IS_DOUBLE) {
-        *lval = zval_get_long(zv);
+    ZVAL_DEREF(zv);
+
+    /* Success on an actual long or finite in-range double */
+    if (Z_TYPE_P(zv) == IS_LONG) {
+        *lval = Z_LVAL_P(zv);
+        return SUCCESS;
+    } else if (Z_TYPE_P(zv) == IS_DOUBLE) {
+        dval = Z_DVAL_P(zv);
+        if (!zend_finite(dval) || dval < (double)ZEND_LONG_MIN || dval >= (double)ZEND_LONG_MAX) {
+            return FAILURE;
+        }
+        *lval = (zend_long)dval;
         return SUCCESS;
     }
 
@@ -2189,7 +2182,10 @@ static int redis_try_get_expiry(zval *zv, zend_long *lval) {
     /* Attempt to get a long from the string */
     switch (is_numeric_string(Z_STRVAL_P(zv), Z_STRLEN_P(zv), lval, &dval, 0)) {
         case IS_DOUBLE:
-            *lval = dval;
+            if (!zend_finite(dval) || dval < (double)ZEND_LONG_MIN || dval >= (double)ZEND_LONG_MAX) {
+                return FAILURE;
+            }
+            *lval = (zend_long)dval;
             REDIS_FALLTHROUGH;
         case IS_LONG:
             return SUCCESS;
@@ -2485,8 +2481,8 @@ redis_getex_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
 
     if (z_opts != NULL) {
         ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(z_opts), zkey, z_ele) {
+            ZVAL_DEREF(z_ele);
             if (zkey != NULL) {
-                ZVAL_DEREF(z_ele);
                 if (zend_string_equals_literal_ci(zkey, "EX") ||
                     zend_string_equals_literal_ci(zkey, "PX") ||
                     zend_string_equals_literal_ci(zkey, "EXAT") ||
@@ -2543,8 +2539,6 @@ RedisCmd *redis_brpoplpush_cmd(INTERNAL_FUNCTION_PARAMETERS,
     /* Consistency with Redis.  If timeout < 0 use RPOPLPUSH */
     if (timeout < 0) {
         cmd = redis_cmd_create_literal(redis_sock, "RPOPLPUSH");
-    } else if (fabs(timeout - (long)timeout) < .0001) {
-        cmd = redis_cmd_create_literal(redis_sock, "BRPOPLPUSH");
     } else {
         cmd = redis_cmd_create_literal(redis_sock, "BRPOPLPUSH");
     }
@@ -2553,8 +2547,10 @@ RedisCmd *redis_brpoplpush_cmd(INTERNAL_FUNCTION_PARAMETERS,
     redis_cmd_try_cat_key_zstr(cmd, dst);
 
     if (timeout >= 0) {
-        if (fabs(timeout - (long)timeout) < .0001) {
-            redis_cmd_cat_long(cmd, (long)timeout);
+        if (zend_finite(timeout) && timeout < (double)ZEND_LONG_MAX &&
+            fabs(timeout - (double)(zend_long)timeout) < .0001)
+        {
+            redis_cmd_cat_long(cmd, (zend_long)timeout);
         } else {
             redis_cmd_cat_double(cmd, timeout);
         }
@@ -3165,6 +3161,7 @@ static void redis_get_lcs_options(redisLcsOptions *dst, HashTable *ht) {
         return;
 
     ZEND_HASH_FOREACH_STR_KEY_VAL(ht, key, zv) {
+        ZVAL_DEREF(zv);
         if (key) {
             if (zend_string_equals_literal_ci(key, "LEN")) {
                 dst->idx = 0;
@@ -3643,7 +3640,7 @@ RedisCmd *redis_lmove_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, c
     zend_string *src = NULL, *dst = NULL, *from = NULL, *to = NULL;
     double timeout = 0.0;
     RedisCmd *cmd;
-    const int blocking = toupper(*kw) == 'B';
+    const int blocking = toupper((unsigned char)*kw) == 'B';
 
     ZEND_PARSE_PARAMETERS_START(4 + !!blocking, 4 + !!blocking)
         Z_PARAM_STR(src)
@@ -4129,7 +4126,7 @@ redis_hrandfield_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
     zend_string *key;
     RedisCmd *cmd;
     RedisCtxMode mode = REDIS_CTX_STRING;
-    int count = 0;
+    zend_long count = 0;
     zval *z_ele;
 
     ZEND_PARSE_PARAMETERS_START(1, 2)
@@ -4140,8 +4137,8 @@ redis_hrandfield_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
 
     if (ht_opts != NULL) {
         ZEND_HASH_FOREACH_STR_KEY_VAL(ht_opts, zkey, z_ele) {
+            ZVAL_DEREF(z_ele);
             if (zkey != NULL) {
-                ZVAL_DEREF(z_ele);
                 if (zend_string_equals_literal_ci(zkey, "count")) {
                     count = zval_get_long(z_ele);
                 } else if (zend_string_equals_literal_ci(zkey, "withvalues")) {
@@ -4271,75 +4268,85 @@ RedisCmd *redis_sort_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, co
     redis_cmd_cat_key_zstr(cmd, key);
 
     // Handle BY pattern
-    if (((zv = zend_hash_str_find(opts, ZEND_STRL("by"))) != NULL ||
-         (zv = zend_hash_str_find(opts, ZEND_STRL("BY"))) != NULL
-        ) && Z_TYPE_P(zv) == IS_STRING)
+    if ((zv = zend_hash_str_find(opts, ZEND_STRL("by"))) != NULL ||
+        (zv = zend_hash_str_find(opts, ZEND_STRL("BY"))) != NULL)
     {
-        // "BY" option is disabled in cluster
-        if (redis_sock->type == REDIS_SOCK_CLUSTER) {
-            php_error_docref(NULL, E_WARNING,
-                "SORT BY option is not allowed in Redis Cluster");
-            redis_cmd_free(cmd);
-            return NULL;
-        }
+        ZVAL_DEREF(zv);
+        if (Z_TYPE_P(zv) == IS_STRING) {
+            // "BY" option is disabled in cluster
+            if (redis_sock->type == REDIS_SOCK_CLUSTER) {
+                php_error_docref(NULL, E_WARNING,
+                    "SORT BY option is not allowed in Redis Cluster");
+                redis_cmd_free(cmd);
+                return NULL;
+            }
 
-        // ... BY <pattern>
-        redis_cmd_cat_literal(cmd, "BY");
-        redis_cmd_cat_zstr(cmd, Z_STR_P(zv));
+            // ... BY <pattern>
+            redis_cmd_cat_literal(cmd, "BY");
+            redis_cmd_cat_zstr(cmd, Z_STR_P(zv));
+        }
     }
 
     // Handle ASC/DESC option
-    if (((zv = zend_hash_str_find(opts, ZEND_STRL("sort"))) != NULL ||
-         (zv = zend_hash_str_find(opts, ZEND_STRL("SORT"))) != NULL) &&
-        Z_TYPE_P(zv) == IS_STRING)
+    if ((zv = zend_hash_str_find(opts, ZEND_STRL("sort"))) != NULL ||
+        (zv = zend_hash_str_find(opts, ZEND_STRL("SORT"))) != NULL)
     {
-        // 'asc'|'desc'
-        redis_cmd_cat_zstr(cmd, Z_STR_P(zv));
+        ZVAL_DEREF(zv);
+        if (Z_TYPE_P(zv) == IS_STRING) {
+            // 'asc'|'desc'
+            redis_cmd_cat_zstr(cmd, Z_STR_P(zv));
+        }
     }
 
     // STORE option
-    if (((zv = zend_hash_str_find(opts, ZEND_STRL("store"))) != NULL ||
-         (zv = zend_hash_str_find(opts, ZEND_STRL("STORE"))) != NULL) &&
-        Z_TYPE_P(zv) == IS_STRING)
+    if ((zv = zend_hash_str_find(opts, ZEND_STRL("store"))) != NULL ||
+        (zv = zend_hash_str_find(opts, ZEND_STRL("STORE"))) != NULL)
     {
-        redis_cmd_cat_literal(cmd, "STORE");
-        redis_cmd_try_cat_key_zval(cmd, zv);
+        ZVAL_DEREF(zv);
+        if (Z_TYPE_P(zv) == IS_STRING) {
+            redis_cmd_cat_literal(cmd, "STORE");
+            redis_cmd_try_cat_key_zval(cmd, zv);
+        }
     }
 
     // GET option
-    if (((zv = zend_hash_str_find(opts, ZEND_STRL("get"))) != NULL ||
-         (zv = zend_hash_str_find(opts, ZEND_STRL("GET"))) != NULL) &&
-        (Z_TYPE_P(zv) == IS_STRING || Z_TYPE_P(zv) == IS_ARRAY))
+    if ((zv = zend_hash_str_find(opts, ZEND_STRL("get"))) != NULL ||
+        (zv = zend_hash_str_find(opts, ZEND_STRL("GET"))) != NULL)
     {
-        // Disabled in cluster
-        if (redis_sock->type == REDIS_SOCK_CLUSTER) {
-            php_error_docref(NULL, E_WARNING,
-                "GET option for SORT disabled in Redis Cluster");
-            redis_cmd_free(cmd);
-            return NULL;
-        }
-
-        // If it's a string just add it
-        if (Z_TYPE_P(zv) == IS_STRING) {
-            redis_cmd_cat_literal(cmd, "GET");
-            redis_cmd_cat_zstr(cmd, Z_STR_P(zv));
-        } else {
-            zend_bool added = 0;
-
-            ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(zv), zv) {
-                if (Z_TYPE_P(zv) != IS_STRING)
-                    continue;
-
-                redis_cmd_cat_literal(cmd, "GET");
-                redis_cmd_cat_zval_zstr(cmd, zv);
-                added = 1;
-            } ZEND_HASH_FOREACH_END();
-
-            if (added == 0) {
+        ZVAL_DEREF(zv);
+        if (Z_TYPE_P(zv) == IS_STRING || Z_TYPE_P(zv) == IS_ARRAY) {
+            // Disabled in cluster
+            if (redis_sock->type == REDIS_SOCK_CLUSTER) {
                 php_error_docref(NULL, E_WARNING,
-                    "Array of GET values requested, but none are valid");
+                    "GET option for SORT disabled in Redis Cluster");
                 redis_cmd_free(cmd);
                 return NULL;
+            }
+
+            // If it's a string just add it
+            if (Z_TYPE_P(zv) == IS_STRING) {
+                redis_cmd_cat_literal(cmd, "GET");
+                redis_cmd_cat_zstr(cmd, Z_STR_P(zv));
+            } else {
+                zend_bool added = 0;
+                zval *zget;
+
+                ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(zv), zget) {
+                    ZVAL_DEREF(zget);
+                    if (Z_TYPE_P(zget) != IS_STRING)
+                        continue;
+
+                    redis_cmd_cat_literal(cmd, "GET");
+                    redis_cmd_cat_zval_zstr(cmd, zget);
+                    added = 1;
+                } ZEND_HASH_FOREACH_END();
+
+                if (added == 0) {
+                    php_error_docref(NULL, E_WARNING,
+                        "Array of GET values requested, but none are valid");
+                    redis_cmd_free(cmd);
+                    return NULL;
+                }
             }
         }
     }
@@ -4353,43 +4360,57 @@ RedisCmd *redis_sort_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, co
     }
 
     // LIMIT <offset> <count>
-    if (((zv = zend_hash_str_find(opts, ZEND_STRL("limit"))) != NULL ||
-         (zv = zend_hash_str_find(opts, ZEND_STRL("LIMIT"))) != NULL) &&
-        Z_TYPE_P(zv) == IS_ARRAY)
+    if ((zv = zend_hash_str_find(opts, ZEND_STRL("limit"))) != NULL ||
+        (zv = zend_hash_str_find(opts, ZEND_STRL("LIMIT"))) != NULL)
     {
-        const HashTable *ht_off = Z_ARRVAL_P(zv);
-        const zval *zoff, *zcnt;
+        ZVAL_DEREF(zv);
+        if (Z_TYPE_P(zv) == IS_ARRAY) {
+            const HashTable *ht_off = Z_ARRVAL_P(zv);
+            zval *zoff, *zcnt;
 
-        if ((zoff = zend_hash_index_find(ht_off, 0)) != NULL &&
-            (zcnt = zend_hash_index_find(ht_off, 1)) != NULL
-        ) {
-            if ((Z_TYPE_P(zoff) != IS_STRING && Z_TYPE_P(zoff) != IS_LONG) ||
-                (Z_TYPE_P(zcnt) != IS_STRING && Z_TYPE_P(zcnt) != IS_LONG)
-            ) {
-                php_error_docref(NULL, E_WARNING,
-                    "LIMIT options on SORT command must be longs or strings");
-                redis_cmd_free(cmd);
-                return NULL;
+            if ((zoff = zend_hash_index_find(ht_off, 0)) != NULL &&
+                (zcnt = zend_hash_index_find(ht_off, 1)) != NULL)
+            {
+                zend_long low, high;
+
+                ZVAL_DEREF(zoff);
+                ZVAL_DEREF(zcnt);
+                if ((Z_TYPE_P(zoff) != IS_STRING && Z_TYPE_P(zoff) != IS_LONG) ||
+                    (Z_TYPE_P(zcnt) != IS_STRING && Z_TYPE_P(zcnt) != IS_LONG))
+                {
+                    php_error_docref(NULL, E_WARNING,
+                        "LIMIT options on SORT command must be longs or strings");
+                    redis_cmd_free(cmd);
+                    return NULL;
+                }
+
+                if (Z_TYPE_P(zoff) == IS_STRING) {
+                    if (is_numeric_string(Z_STRVAL_P(zoff), Z_STRLEN_P(zoff), &low, NULL, 0) != IS_LONG) {
+                        php_error_docref(NULL, E_WARNING,
+                            "LIMIT offset on SORT command must be a valid integer");
+                        redis_cmd_free(cmd);
+                        return NULL;
+                    }
+                } else {
+                    low = Z_LVAL_P(zoff);
+                }
+
+                if (Z_TYPE_P(zcnt) == IS_STRING) {
+                    if (is_numeric_string(Z_STRVAL_P(zcnt), Z_STRLEN_P(zcnt), &high, NULL, 0) != IS_LONG) {
+                        php_error_docref(NULL, E_WARNING,
+                            "LIMIT count on SORT command must be a valid integer");
+                        redis_cmd_free(cmd);
+                        return NULL;
+                    }
+                } else {
+                    high = Z_LVAL_P(zcnt);
+                }
+
+                // Add LIMIT argument
+                redis_cmd_cat_literal(cmd, "LIMIT");
+                redis_cmd_cat_long(cmd, low);
+                redis_cmd_cat_long(cmd, high);
             }
-
-            // Add LIMIT argument
-            redis_cmd_cat_literal(cmd, "LIMIT");
-
-            long low, high;
-            if (Z_TYPE_P(zoff) == IS_STRING) {
-                low = atol(Z_STRVAL_P(zoff));
-            } else {
-                low = Z_LVAL_P(zoff);
-            }
-            if (Z_TYPE_P(zcnt) == IS_STRING) {
-                high = atol(Z_STRVAL_P(zcnt));
-            } else {
-                high = Z_LVAL_P(zcnt);
-            }
-
-            // Add our two LIMIT arguments
-            redis_cmd_cat_long(cmd, low);
-            redis_cmd_cat_long(cmd, high);
         }
     }
 
@@ -4423,8 +4444,7 @@ RedisCmd *redis_hdel_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
 RedisCmd *redis_zadd_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
     zend_string *zstr, *key = NULL, *exp_type = NULL, *range_type = NULL;
     zend_bool ch = 0, incr = 0;
-    zval *argv = NULL;
-    const zval *z_opt;
+    zval *argv = NULL, *z_opt;
     int argc = 0, pos = 0;
     RedisCmd *cmd;
 
@@ -4440,6 +4460,7 @@ RedisCmd *redis_zadd_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
         }
 
         ZEND_HASH_FOREACH_VAL(Z_ARRVAL(argv[0]), z_opt) {
+            ZVAL_DEREF(z_opt);
             if (Z_TYPE_P(z_opt) == IS_STRING) {
                 zstr = Z_STR_P(z_opt);
                 if (zend_string_equals_literal_ci(zstr, "NX") ||
@@ -4729,14 +4750,16 @@ static int get_georadius_count_options(const zval *optval, geoOptions *opts) {
 
     if (Z_TYPE_P(optval) == IS_ARRAY) {
         z_tmp = zend_hash_index_find(Z_ARRVAL_P(optval), 0);
-        if (z_tmp) {
-            if (Z_TYPE_P(z_tmp) != IS_LONG || Z_LVAL_P(z_tmp) <= 0)
-                goto error;
-            opts->count = Z_LVAL_P(z_tmp);
-        }
+        if (!z_tmp)
+            goto error;
+        ZVAL_DEREF(z_tmp);
+        if (Z_TYPE_P(z_tmp) != IS_LONG || Z_LVAL_P(z_tmp) <= 0)
+            goto error;
+        opts->count = Z_LVAL_P(z_tmp);
 
         z_tmp = zend_hash_index_find(Z_ARRVAL_P(optval), 1);
         if (z_tmp) {
+            ZVAL_DEREF(z_tmp);
             opts->any = zend_is_true(z_tmp);
         }
     } else {
@@ -4755,7 +4778,6 @@ error:
 /* Helper function to extract optional arguments for GEORADIUS and GEORADIUSBYMEMBER */
 static int get_georadius_opts(HashTable *ht, geoOptions *opts) {
     const zend_string *zkey;
-    const char *optstr;
     zval *optval;
 
     /* Iterate over our argument array, collating which ones we have */
@@ -4779,17 +4801,15 @@ static int get_georadius_opts(HashTable *ht, geoOptions *opts) {
             /* Option needs to be a string */
             if (Z_TYPE_P(optval) != IS_STRING) continue;
 
-            optstr = Z_STRVAL_P(optval);
-
-            if (!strcasecmp(optstr, "withcoord")) {
+            if (zend_string_equals_literal_ci(Z_STR_P(optval), "withcoord")) {
                 opts->withcoord = 1;
-            } else if (!strcasecmp(optstr, "withdist")) {
+            } else if (zend_string_equals_literal_ci(Z_STR_P(optval), "withdist")) {
                 opts->withdist = 1;
-            } else if (!strcasecmp(optstr, "withhash")) {
+            } else if (zend_string_equals_literal_ci(Z_STR_P(optval), "withhash")) {
                 opts->withhash = 1;
-            } else if (!strcasecmp(optstr, "asc")) {
+            } else if (zend_string_equals_literal_ci(Z_STR_P(optval), "asc")) {
                 opts->sort = SORT_ASC;
-            } else if (!strcasecmp(optstr, "desc")) {
+            } else if (zend_string_equals_literal_ci(Z_STR_P(optval), "desc")) {
                 opts->sort = SORT_DESC;
             }
         }
@@ -4924,7 +4944,7 @@ redis_georadiusbymember_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     /* Append required arguments */
     redis_cmd_cat_key_zstr(cmd, key);
     redis_cmd_cat_zstr(cmd, mem);
-    redis_cmd_cat_long(cmd, radius);
+    redis_cmd_cat_double(cmd, radius);
     redis_cmd_cat_zstr(cmd, unit);
 
     /* Append options */
@@ -5069,11 +5089,11 @@ redis_geosearchstore_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
                     gopts.count = Z_LVAL_P(z_ele);
                 }
             } else if (Z_TYPE_P(z_ele) == IS_STRING) {
-                if (!strcasecmp(Z_STRVAL_P(z_ele), "ASC")) {
+                if (zend_string_equals_literal_ci(Z_STR_P(z_ele), "ASC")) {
                     gopts.sort = SORT_ASC;
-                } else if (!strcasecmp(Z_STRVAL_P(z_ele), "DESC")) {
+                } else if (zend_string_equals_literal_ci(Z_STR_P(z_ele), "DESC")) {
                     gopts.sort = SORT_DESC;
-                } else if (!strcasecmp(Z_STRVAL_P(z_ele), "STOREDIST")) {
+                } else if (zend_string_equals_literal_ci(Z_STR_P(z_ele), "STOREDIST")) {
                     gopts.store = STORE_DIST;
                 }
             }
@@ -5159,7 +5179,7 @@ typedef struct redisHGetExOptions {
 static int get_hgetex_expiry_opts(redisHGetExOptions *dst, const zval *zv) {
     zend_string *zkey;
     HashTable *ht;
-    const zval *zexp;
+    zval *zexp;
 
     *dst = (redisHGetExOptions) {
         .exp_type = NULL,
@@ -5187,6 +5207,7 @@ static int get_hgetex_expiry_opts(redisHGetExOptions *dst, const zval *zv) {
         if (zkey == NULL)
             continue;
 
+        ZVAL_DEREF(zexp);
         if (Z_TYPE_P(zexp) != IS_LONG || Z_LVAL_P(zexp) < 0) {
             php_error_docref(NULL, E_WARNING,
                 "Expiry must be an integer >= 0");
@@ -5265,6 +5286,7 @@ void get_hsetex_expiry_options(redisHSetExOptions *dst, HashTable *src) {
         return;
 
     ZEND_HASH_FOREACH_STR_KEY_VAL(src, key, zv) {
+        ZVAL_DEREF(zv);
         if (key == NULL) {
             if (Z_TYPE_P(zv) == IS_STRING) {
                 key = Z_STR_P(zv);
@@ -5619,6 +5641,8 @@ RedisCmd *redis_migrate_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
         zend_hash_num_elements(Z_ARRVAL_P(zkeys)) == 0)
     {
         php_error_docref(NULL, E_WARNING, "Keys array cannot be empty");
+        if (user) zend_string_release(user);
+        if (pass) zend_string_release(pass);
         return NULL;
     }
 
@@ -6586,21 +6610,32 @@ typedef struct xclaimOptions {
 
 /* Attempt to extract an int64_t from the provided zval */
 static int zval_get_i64(const zval *zv, int64_t *retval) {
+    while (Z_TYPE_P(zv) == IS_REFERENCE) {
+        zv = Z_REFVAL_P(zv);
+    }
+
     if (Z_TYPE_P(zv) == IS_LONG) {
         *retval = (int64_t)Z_LVAL_P(zv);
         return SUCCESS;
     } else if (Z_TYPE_P(zv) == IS_DOUBLE) {
-        *retval = (int64_t)Z_DVAL_P(zv);
+        double dval = Z_DVAL_P(zv);
+        if (!zend_finite(dval) || dval < (double)INT64_MIN || dval >= 9223372036854775808.0) {
+            return FAILURE;
+        }
+        *retval = (int64_t)dval;
         return SUCCESS;
     } else if (Z_TYPE_P(zv) == IS_STRING) {
         zend_long lval;
         double dval;
 
-        switch (is_numeric_string(Z_STRVAL_P(zv), Z_STRLEN_P(zv), &lval, &dval, 1)) {
+        switch (is_numeric_string(Z_STRVAL_P(zv), Z_STRLEN_P(zv), &lval, &dval, 0)) {
             case IS_LONG:
                 *retval = (int64_t)lval;
                 return SUCCESS;
             case IS_DOUBLE:
+                if (!zend_finite(dval) || dval < (double)INT64_MIN || dval >= 9223372036854775808.0) {
+                    return FAILURE;
+                }
                 *retval = (int64_t)dval;
                 return SUCCESS;
         }
@@ -6643,6 +6678,7 @@ static void get_xclaim_options(xclaimOptions *dst, HashTable *ht) {
 
     /* Iterate over our options array */
     ZEND_HASH_FOREACH_STR_KEY_VAL(ht, zkey, zv) {
+        ZVAL_DEREF(zv);
         if (zkey) {
             if (zend_string_equals_literal_ci(zkey, "TIME")) {
                 dst->idle.type = "TIME";
@@ -7056,12 +7092,18 @@ static zend_bool validate_vadd_integer(const zend_string *name, const zval *zv, 
 }
 
 static zend_string *zval_to_vattr(zval *zv) {
+    ZVAL_DEREF(zv);
     if (Z_TYPE_P(zv) == IS_STRING) {
         return zval_get_string(zv);
 #ifdef HAVE_REDIS_JSON
     } else if (Z_TYPE_P(zv) == IS_ARRAY) {
         smart_str aux = {0};
-        php_json_encode(&aux, zv, PHP_JSON_OBJECT_AS_ARRAY);
+        if (php_json_encode(&aux, zv, PHP_JSON_OBJECT_AS_ARRAY) == FAILURE || !aux.s) {
+            smart_str_free(&aux);
+            php_error_docref(NULL, E_WARNING, "Failed to JSON-encode SETATTR value");
+            return NULL;
+        }
+        smart_str_0(&aux);
         return aux.s;
     } else {
         php_error_docref(NULL, E_WARNING, "SETATTR must be a string or array");
@@ -7089,6 +7131,7 @@ static void parse_vadd_options(redisVAddOptions *dst, HashTable *ht) {
         return;
 
     ZEND_HASH_FOREACH_STR_KEY_VAL(ht, key, zv) {
+        ZVAL_DEREF(zv);
         if (key != NULL) {
             if (zend_string_equals_literal_ci(key, "REDUCE")) {
                 if (validate_vadd_integer(key, zv, 1))
@@ -7104,6 +7147,7 @@ static void parse_vadd_options(redisVAddOptions *dst, HashTable *ht) {
             } else if (zend_string_equals_literal_ci(key, "VALUES")) {
                 dst->values = zend_is_true(zv);
             } else if (zend_string_equals_literal_ci(key, "SETATTR")) {
+                if (dst->attributes) zend_string_release(dst->attributes);
                 dst->attributes = zval_to_vattr(zv);
             }
         } else if (Z_TYPE_P(zv) == IS_STRING) {
@@ -7255,11 +7299,13 @@ static void parse_vsim_options(redisVSimOptions *dst, HashTable *ht) {
         return;
 
     ZEND_HASH_FOREACH_STR_KEY_VAL(ht, key, zv) {
+        ZVAL_DEREF(zv);
         if (key != NULL) {
             if (zend_string_equals_literal_ci(key, "EF")) {
                 if (validate_vadd_integer(key, zv, 1))
                     dst->ef = Z_LVAL_P(zv);
             } else if (zend_string_equals_literal_ci(key, "FILTER")) {
+                if (dst->filter) zend_string_release(dst->filter);
                 dst->filter = zval_get_string(zv);
             } else if (zend_string_equals_literal_ci(key, "FILTER-EF")) {
                 if (validate_vadd_integer(key, zv, 1))
@@ -7291,10 +7337,13 @@ static void parse_vsim_options(redisVSimOptions *dst, HashTable *ht) {
 static redisVSimMemberType detect_vsim_type(const zval *zv) {
     const zval *ele;
 
-    if (Z_TYPE_P(zv) != IS_ARRAY)
+    if (Z_TYPE_P(zv) != IS_ARRAY || zend_hash_num_elements(Z_ARRVAL_P(zv)) == 0)
         return REDIS_VSIM_ELE;
 
     ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(zv), ele) {
+        while (Z_TYPE_P(ele) == IS_REFERENCE) {
+            ele = Z_REFVAL_P(ele);
+        }
         if (Z_TYPE_P(ele) != IS_LONG && Z_TYPE_P(ele) != IS_DOUBLE)
             return REDIS_VSIM_ELE;
     } ZEND_HASH_FOREACH_END();
@@ -7329,9 +7378,11 @@ redis_vsim_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
     }
 
     /* Sanity check on the member type */
-    if (opts.type != REDIS_VSIM_ELE && Z_TYPE_P(member) != IS_ARRAY) {
+    if (opts.type != REDIS_VSIM_ELE &&
+        (Z_TYPE_P(member) != IS_ARRAY || zend_hash_num_elements(Z_ARRVAL_P(member)) == 0))
+    {
         php_error_docref(NULL, E_WARNING,
-            "member must be an array when not querying in ELE mode");
+            "member must be a non-empty array when not querying in ELE mode");
         free_vsim_options(&opts);
         return NULL;
     }
@@ -7586,7 +7637,9 @@ void redis_setoption_handler(INTERNAL_FUNCTION_PARAMETERS,
             val_long = zval_get_long(val);
             if (val_long == REDIS_SERIALIZER_NONE
                 || val_long == REDIS_SERIALIZER_PHP
+#ifdef HAVE_REDIS_JSON
                 || val_long == REDIS_SERIALIZER_JSON
+#endif
 #ifdef HAVE_REDIS_IGBINARY
                 || val_long == REDIS_SERIALIZER_IGBINARY
 #endif
@@ -7631,8 +7684,11 @@ void redis_setoption_handler(INTERNAL_FUNCTION_PARAMETERS,
             RETURN_TRUE;
         case REDIS_OPT_COMPRESSION_LEVEL:
             val_long = zval_get_long(val);
-            redis_sock->compression_level = val_long;
-            RETURN_TRUE;
+            if (val_long >= INT_MIN && val_long <= INT_MAX) {
+                redis_sock->compression_level = val_long;
+                RETURN_TRUE;
+            }
+            break;
         case REDIS_OPT_PREFIX:
             if (redis_sock->prefix) {
                 zend_string_release(redis_sock->prefix);
@@ -7646,9 +7702,15 @@ void redis_setoption_handler(INTERNAL_FUNCTION_PARAMETERS,
             }
             RETURN_TRUE;
         case REDIS_OPT_READ_TIMEOUT:
-            redis_sock_set_read_timeout(redis_sock, zval_get_double(val));
-            if (c) cluster_set_read_timeout(c);
-            RETURN_TRUE;
+            {
+                double rt = zval_get_double(val);
+                if (!zend_finite(rt) || rt < -1 || rt > INT_MAX) {
+                    break;
+                }
+                redis_sock_set_read_timeout(redis_sock, rt);
+                if (c) cluster_set_read_timeout(c);
+                RETURN_TRUE;
+            }
         case REDIS_OPT_TCP_KEEPALIVE:
 
             /* Don't set TCP_KEEPALIVE if we're using a unix socket. */
@@ -7668,8 +7730,8 @@ void redis_setoption_handler(INTERNAL_FUNCTION_PARAMETERS,
                             sizeof(tcp_keepalive)) == -1) {
                     RETURN_FALSE;
                 }
-                redis_sock->tcp_keepalive = tcp_keepalive;
             }
+            redis_sock->tcp_keepalive = tcp_keepalive;
             RETURN_TRUE;
         case REDIS_OPT_SCAN:
             val_long = zval_get_long(val);
@@ -7697,7 +7759,7 @@ void redis_setoption_handler(INTERNAL_FUNCTION_PARAMETERS,
             break;
         case REDIS_OPT_MAX_RETRIES:
             val_long = zval_get_long(val);
-            if(val_long >= 0) {
+            if (val_long >= 0 && val_long <= INT_MAX) {
                 redis_sock->max_retries = val_long;
                 RETURN_TRUE;
             }
@@ -7855,7 +7917,7 @@ static zend_string *redis_xxh3_digest(const RedisSock *redis_sock, zval *zv) {
 
     const int valfree = redis_pack(redis_sock, zv, &val, &len);
 
-    ctx = emalloc(ops->context_size);
+    ctx = redis_hash_alloc_context(ops);
     ops->hash_init(ctx, NULL);
     ops->hash_update(ctx, (const unsigned char *)val, len);
 
@@ -7866,7 +7928,7 @@ static zend_string *redis_xxh3_digest(const RedisSock *redis_sock, zval *zv) {
     zend_bin2hex(ZSTR_VAL(hex), digest, ops->digest_size);
     ZSTR_VAL(hex)[ZSTR_LEN(hex)] = '\0';
 
-    efree(ctx);
+    redis_hash_free_context(ops, ctx);
     efree(digest);
     if (valfree) efree(val);
     zend_string_release(algo);
