@@ -232,9 +232,17 @@ $redis = new Redis([
 
 #### Class RedisException
 -----
-phpredis throws a [RedisException](#class-redisexception) object if it can't reach the Redis server. That can happen in case of connectivity issues,
-if the Redis service is down, or if the Redis host is overloaded. In any other problematic case that does not involve an
-unreachable server (such as a key not existing, an invalid command, etc), phpredis will return `FALSE`.
+phpredis throws a [RedisException](#class-redisexception) object if it can't reach the Redis server or loses the connection. That can happen in case of connectivity issues,
+if the Redis service is down, if the Redis host is overloaded, or when a reply does not arrive within the read timeout.
+
+An error reply from the server makes the call return `FALSE` or throw a `RedisException` with the message; either way
+[getLastError](#getlasterror) holds the message. For most commands the prefix decides: replies starting with `ERR`
+(except `ERR AUTH`), `NOSCRIPT`, `NOQUORUM`, `NOGOODSLAVE`, `WRONGTYPE`, `BUSYGROUP` or `NOGROUP` return `FALSE`, and any
+other prefix, such as `BUSY`, `LOADING`, `NOAUTH`, `READONLY` or one a script returns with `redis.error_reply()`, throws.
+This covers commands such as `get()`, `set()`, `incr()`, `sort()`, `hTtl()`, `rawCommand()`, `eval()` and `fcall()`.
+Many commands that return an array, such as `lRange()`, `hGetAll()`, `hMGet()`, `mGet()`, `sMembers()`, `zRange()` and
+`keys()`, return `FALSE` for every error reply instead. A pipeline treats each command the same way. A key that does not
+exist is not an error.
 
 #### Predefined constants
 -----
@@ -4593,7 +4601,8 @@ _**Description**_: The last error message (if any)
 *none*
 
 ###### *Return value*
-A string with the last returned script based error message, or NULL if there is no error
+A string with the last error reply the server sent for any command, or NULL if there is none. A later successful
+command does not clear it; [clearLastError](#clearlasterror) does.
 
 ###### *Examples*
 ~~~php
