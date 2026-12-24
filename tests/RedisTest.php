@@ -9422,6 +9422,24 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    /* Messages that follow must not be read as the replies to other commands. */
+    public function testSubscribeCallbackThrows() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis subscribe cleanup');
+
+        $message = "*3\r\n$7\r\nmessage\r\n$5\r\nchan1\r\n$2\r\nhi\r\n";
+        $wire = "*3\r\n$9\r\nsubscribe\r\n$5\r\nchan1\r\n:1\r\n" . $message . $message;
+
+        $this->withReply($wire, function ($client) {
+            $this->assertThrowsMatch($client, function ($client) {
+                $client->subscribe(['chan1'], function ($redis, $channel, $message) {
+                    throw new Exception("Got $message");
+                });
+            }, '/^Got hi$/');
+            $this->assertFalse($client->isConnected());
+        });
+    }
+
     /* STREAMS */
 
     protected function addStreamEntries($key, $count) {

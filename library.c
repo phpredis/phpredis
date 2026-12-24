@@ -838,6 +838,10 @@ redis_subscribe_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 
     // This is an error state, clean up
 error:
+    /* We are subscribed to something unless the first reply was an error */
+    if (Z_TYPE(z_resp) == IS_ARRAY || zend_hash_num_elements(subs)) {
+        redis_sock_abandon_reply(redis_sock);
+    }
     zend_hash_destroy(subs);
     efree(subs);
     zval_ptr_dtor_nogc(&z_resp);
@@ -850,6 +854,8 @@ failure:
         efree(redis_sock->subs[i]);
         redis_sock->subs[i] = NULL;
     }
+    /* We are still subscribed, and messages would be taken for replies */
+    redis_sock_abandon_reply(redis_sock);
     redis_sock_release(redis_sock);
     zval_ptr_dtor_nogc(&z_resp);
     RETVAL_FALSE;

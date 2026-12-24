@@ -2510,6 +2510,8 @@ PHP_REDIS_API void cluster_sub_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *
         if (!cluster_zval_mbulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
             pull, mbulk_resp_loop_raw, &z_tab)
         ) {
+            /* An error only leaves us unsubscribed if it's the first reply */
+            if (pull) redis_sock_abandon_reply(sub_sock);
             redis_sock_release(sub_sock);
             RETURN_FALSE;
         }
@@ -2519,6 +2521,7 @@ PHP_REDIS_API void cluster_sub_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *
             strcasecmp(Z_STRVAL_P(z_tmp), sctx->kw) != 0
         ) {
             zval_ptr_dtor(&z_tab);
+            redis_sock_abandon_reply(sub_sock);
             redis_sock_release(sub_sock);
             RETURN_FALSE;
         }
@@ -2623,6 +2626,8 @@ PHP_REDIS_API void cluster_sub_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *
 
     // Cleanup
     zval_ptr_dtor(&z_tab);
+    /* We are still subscribed, and messages would be taken for replies */
+    redis_sock_abandon_reply(sub_sock);
     redis_sock_release(sub_sock);
 
     // Failure
