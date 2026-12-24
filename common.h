@@ -256,6 +256,7 @@ typedef enum RedisSockType {
 
 /* {{{ struct RedisSock */
 typedef struct {
+    uint32_t            refcount;
     RedisSockType       type;
     php_stream          *stream;
     zend_string         *host;

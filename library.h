@@ -144,8 +144,19 @@ PHP_REDIS_API int redis_unsubscribe_response(INTERNAL_FUNCTION_PARAMETERS,
 
 PHP_REDIS_API int redis_sock_write(RedisSock *redis_sock, const char *cmd, size_t sz);
 PHP_REDIS_API int redis_check_eof(RedisSock *redis_sock, zend_bool no_retry, zend_bool no_throw);
+PHP_REDIS_API RedisSock *redis_sock_get_instance(zval *id, int no_throw);
 PHP_REDIS_API RedisSock *redis_sock_get(zval *id, int nothrow);
 PHP_REDIS_API void redis_free_socket(RedisSock *redis_sock);
+
+static zend_always_inline void redis_sock_addref(RedisSock *redis_sock) {
+    redis_sock->refcount++;
+}
+
+static zend_always_inline void redis_sock_release(RedisSock *redis_sock) {
+    if (redis_sock) {
+        redis_free_socket(redis_sock);
+    }
+}
 PHP_REDIS_API void redis_sock_set_err(RedisSock *redis_sock, const char *msg, int msg_len);
 PHP_REDIS_API void redis_sock_clear_err(RedisSock *redis_sock);
 
@@ -173,7 +184,7 @@ redis_key_prefix_zstr(const RedisSock *redis_sock, zend_string *key);
 /* Return 1 on success and 0 on failure. Return -1 on a failure where the input
  * must not be handed back as a raw string, leaving z_ret undefined. */
 PHP_REDIS_API int
-redis_unserialize(const RedisSock *redis_sock, const char *val, int val_len, zval *z_ret);
+redis_unserialize(const RedisSock *redis_sock, const char *val, size_t val_len, zval *z_ret);
 
 PHP_REDIS_API int
 redis_compress(const RedisSock *redis_sock, char **dst, size_t *dstlen, char *buf, size_t len);
@@ -181,7 +192,7 @@ PHP_REDIS_API int
 redis_uncompress(const RedisSock *redis_sock, char **dst, size_t *dstlen, const char *src, size_t len);
 
 PHP_REDIS_API int redis_pack(const RedisSock *redis_sock, zval *z, char **val, size_t *val_len);
-PHP_REDIS_API int redis_unpack(const RedisSock *redis_sock, const char *val, int val_len, zval *z_ret);
+PHP_REDIS_API int redis_unpack(const RedisSock *redis_sock, const char *val, size_t val_len, zval *z_ret);
 
 PHP_REDIS_API int
 redis_read_stream_messages(RedisSock *redis_sock, int count, zval *z_ret);
