@@ -4599,7 +4599,7 @@ redis_mbulk_reply_assoc(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
             redis_sock_unhold_reply(redis_sock, pending);
             efree(rresp);
         } else if (redis_sock_read_failed(redis_sock)) {
-            zend_array_release(htctx);
+            redis_array_release(htctx);
             REDIS_RESPONSE_ERROR(redis_sock, z_tab);
             return FAILURE;
         } else {
