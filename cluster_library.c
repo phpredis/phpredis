@@ -3057,7 +3057,7 @@ PHP_REDIS_API void
 cluster_xclaim_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                     RedisCmdCtx ctx)
 {
-    zval z_msg;
+    zval z_msg = {0};
 
     /* Only array replies have a validated element count.  An integer reply
      * must not be narrowed to redis_read_xclaim_reply's int count. */
@@ -3066,14 +3066,11 @@ cluster_xclaim_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         CLUSTER_RETURN_FALSE(c);
     }
 
-    array_init(&z_msg);
-
     ZEND_ASSERT(ctx.mode == REDIS_CTX_DEFAULT || ctx.mode == REDIS_CTX_XAUTOCLAIM);
 
     if (redis_read_xclaim_reply(c->cmd_sock, c->reply_len,
                                 ctx.mode == REDIS_CTX_XAUTOCLAIM, &z_msg) < 0)
     {
-        zval_ptr_dtor_nogc(&z_msg);
         CLUSTER_RETURN_FALSE(c);
     }
 
