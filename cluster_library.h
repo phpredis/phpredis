@@ -401,6 +401,7 @@ PHP_REDIS_API void cluster_set_read_timeout(redisCluster *c);
 PHP_REDIS_API int cluster_send_exec(redisCluster *c, short slot);
 PHP_REDIS_API int cluster_send_discard(redisCluster *c, short slot);
 PHP_REDIS_API int cluster_abort_exec(redisCluster *c);
+PHP_REDIS_API void cluster_end_watches(redisCluster *c);
 
 PHP_REDIS_API short cluster_find_slot(const redisCluster *c, const char *host,
     unsigned short port);
