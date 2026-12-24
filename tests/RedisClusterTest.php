@@ -805,6 +805,7 @@ class Redis_Cluster_Test extends Redis_Test {
 
         $clients = $this->redis->client($key, 'list');
         $this->assertIsArray($clients);
+        $this->assertIsArray($this->redis->client($key, 'list', null));
 
         /* Find us in the list */
         $addr = NULL;

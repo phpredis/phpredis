@@ -183,7 +183,7 @@ PHP_METHOD(RedisArray, __construct)
     ZEND_PARSE_PARAMETERS_START(1, 2)
         Z_PARAM_ZVAL(z0)
         Z_PARAM_OPTIONAL
-        Z_PARAM_ARRAY(z_opts)
+        Z_PARAM_ARRAY_OR_NULL(z_opts)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     /* Bail if z0 isn't a string or an array.
@@ -466,14 +466,14 @@ PHP_METHOD(RedisArray, _rehash)
 
     ZEND_PARSE_PARAMETERS_START(0, 1)
         Z_PARAM_OPTIONAL
-        Z_PARAM_FUNC(z_cb, z_cb_cache)
+        Z_PARAM_FUNC_EX(z_cb, z_cb_cache, 1, 0)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
     if ((ra = redis_array_get(getThis())) == NULL) {
         RETURN_FALSE;
     }
 
-    if (ZEND_NUM_ARGS() == 0) {
+    if (!ZEND_FCI_INITIALIZED(z_cb)) {
         ra_rehash(ra, NULL, NULL);
     } else {
         ra_rehash(ra, &z_cb, &z_cb_cache);
@@ -1201,13 +1201,18 @@ PHP_METHOD(RedisArray, multi)
     RedisArray *ra;
     zval *z_redis;
     zend_string *host;
-    zend_long multi_value = MULTI;
+    zend_long multi_value;
+    zend_bool mode_is_null = 1;
 
     ZEND_PARSE_PARAMETERS_START(1, 2)
         Z_PARAM_STR(host)
         Z_PARAM_OPTIONAL
-        Z_PARAM_LONG(multi_value)
+        Z_PARAM_LONG_OR_NULL(multi_value, mode_is_null)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (mode_is_null) {
+        multi_value = MULTI;
+    }
 
     if ((ra = redis_array_get(getThis())) == NULL) {
         RETURN_FALSE;

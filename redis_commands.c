@@ -487,6 +487,25 @@ RedisCmd *redis_key_long_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock
     return redis_cmd_fmt_ex(redis_sock, kw, kw_len, "Kl", key, lval);
 }
 
+/* ZPOPMAX, ZPOPMIN */
+RedisCmd *redis_zpop_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, const char *kw, size_t kw_len)
+{
+    zend_bool count_is_null = 1;
+    zend_long count = 0;
+    zend_string *key;
+
+    ZEND_PARSE_PARAMETERS_START(1, 2)
+        Z_PARAM_STR(key)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_LONG_OR_NULL(count, count_is_null)
+    ZEND_PARSE_PARAMETERS_END_EX(return NULL);
+
+    if (count_is_null)
+        return redis_cmd_fmt_ex(redis_sock, kw, kw_len, "K", key);
+
+    return redis_cmd_fmt_ex(redis_sock, kw, kw_len, "Kl", key, count);
+}
+
 /* long, long */
 RedisCmd *redis_long_long_cmd(INTERNAL_FUNCTION_PARAMETERS,
                               RedisSock *redis_sock, const char *kw, size_t kw_len)
@@ -1159,7 +1178,7 @@ redis_zrandmember_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
     ZEND_PARSE_PARAMETERS_START(1, 2)
         Z_PARAM_STR(key)
         Z_PARAM_OPTIONAL
-        Z_PARAM_ARRAY_HT(opts)
+        Z_PARAM_ARRAY_HT_OR_NULL(opts)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
     if (opts != NULL) {
@@ -1204,7 +1223,7 @@ redis_zdiff_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
     ZEND_PARSE_PARAMETERS_START(1, 2)
         Z_PARAM_ARRAY(z_keys)
         Z_PARAM_OPTIONAL
-        Z_PARAM_ARRAY(z_opts)
+        Z_PARAM_ARRAY_OR_NULL(z_opts)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
     if ((numkeys = zend_hash_num_elements(Z_ARRVAL_P(z_keys))) == 0) {
@@ -1343,7 +1362,7 @@ redis_zinterunion_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, const
         Z_PARAM_ARRAY(z_keys)
         Z_PARAM_OPTIONAL
         Z_PARAM_ARRAY_OR_NULL(z_weights)
-        Z_PARAM_ARRAY(z_opts)
+        Z_PARAM_ARRAY_OR_NULL(z_opts)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
     if ((numkeys = zend_hash_num_elements(Z_ARRVAL_P(z_keys))) == 0) {
@@ -4257,7 +4276,7 @@ RedisCmd *redis_sort_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, co
     ZEND_PARSE_PARAMETERS_START(1, 2)
         Z_PARAM_STR(key)
         Z_PARAM_OPTIONAL
-        Z_PARAM_ARRAY_HT(opts)
+        Z_PARAM_ARRAY_HT_OR_NULL(opts)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
     // If we don't have an options array, the command is quite simple
@@ -4594,7 +4613,7 @@ redis_geodist_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) {
         Z_PARAM_STR(source)
         Z_PARAM_STR(dest)
         Z_PARAM_OPTIONAL
-        Z_PARAM_STR(unit)
+        Z_PARAM_STR_OR_NULL(unit)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
     cmd = redis_cmd_create_literal(redis_sock, "GEODIST");
@@ -6074,7 +6093,7 @@ RedisCmd *redis_command_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
 
     ZEND_PARSE_PARAMETERS_START(0, -1)
         Z_PARAM_OPTIONAL
-        Z_PARAM_STR(op)
+        Z_PARAM_STR_OR_NULL(op)
         Z_PARAM_VARIADIC('*', z_args, argc)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 

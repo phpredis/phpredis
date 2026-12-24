@@ -67,6 +67,13 @@ class Redis_Array_Test extends TestSuite
         $this->assertNotSerializable($this->ra);
     }
 
+    public function testNullOptions() {
+        global $new_ring;
+
+        $ra = new RedisArray($new_ring, null);
+        $this->assertEquals($new_ring, $ra->_hosts());
+    }
+
     public function testMSet() {
         $class = $this->getRedisClass();
         // run mset
@@ -387,6 +394,7 @@ class Redis_Rehashing_Test extends TestSuite
 
     public function testRehash() {
         $this->ra->_rehash(); // this will redistribute the keys
+        $this->ra->_rehash(null);
     }
 
     public function testRehashWithCallback() {
@@ -537,6 +545,10 @@ class Redis_Multi_Exec_Test extends TestSuite {
         $this->assertEquals(self::$new_group, $this->ra->get('1_{employee:joe}_group'));
         $this->assertEqualsWeak(self::$new_salary, $this->ra->get('1_{employee:joe}_salary'));
 
+        $out = $this->ra->multi($host, null)
+            ->get('1_{employee:joe}_group')
+            ->exec();
+        $this->assertEquals([self::$new_group], $out);
     }
 
     public function testMultiExecMSet() {
