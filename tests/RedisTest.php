@@ -3234,6 +3234,27 @@ class Redis_Test extends TestSuite {
 
     }
 
+    /* The server sends no reply for CLIENT REPLY OFF and SKIP, so they are
+       refused before anything is sent instead of waiting for one */
+    public function testClientReply() {
+        $redis = $this->newInstance();
+        $redis->setOption(Redis::OPT_READ_TIMEOUT, 2);
+
+        foreach (['off', 'OFF', 'skip'] as $mode) {
+            $start = microtime(true);
+            $this->assertFalse(@$redis->client('reply', $mode));
+            $this->assertLT(1, microtime(true) - $start);
+            $this->assertEquals('in step', $redis->echo('in step'));
+        }
+
+        /* Dragonfly has no CLIENT REPLY */
+        if ( ! $this->is_dragonfly)
+            $this->assertTrue($redis->client('reply', 'on'));
+        $this->assertFalse(@$redis->client('reply', 'never'));
+        $this->assertEquals('in step', $redis->echo('in step'));
+        $redis->close();
+    }
+
     public function testSlowlog() {
         // We don't really know what's going to be in the slowlog, but make sure
         // the command returns proper types when called in various ways
