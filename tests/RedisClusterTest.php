@@ -58,6 +58,7 @@ class Redis_Cluster_Test extends Redis_Test {
     public function testSortAsc()  { $this->markTestSkipped(); }
     public function testSortDesc() { $this->markTestSkipped(); }
     public function testWait()     { $this->markTestSkipped(); }
+    public function testReplicaOf() { $this->markTestSkipped(); }
     public function testSelect()   { $this->markTestSkipped(); }
     public function testReconnectSelect() { $this->markTestSkipped(); }
     public function testFailedSocketDoesNotAutoReconnect() { $this->markTestSkipped(); }
