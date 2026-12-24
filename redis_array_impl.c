@@ -1139,6 +1139,29 @@ ra_move_list(const char *key, int key_len, zval *z_from, zval *z_to, long ttl) {
     return ra_move_collection(key, key_len, z_from, z_to, 3, cmd_list, 1, cmd_add, ttl);
 }
 
+/* Run EXEC, returning whether it succeeded along with every queued command */
+static zend_bool
+ra_exec_succeeded(zval *z_redis) {
+    zval z_ret, *z_ele;
+    zend_bool success;
+
+    ZVAL_NULL(&z_ret);
+    ra_index_exec(z_redis, &z_ret, 1);
+
+    success = !EG(exception) && Z_TYPE(z_ret) == IS_ARRAY;
+    if (success) {
+        ZEND_HASH_FOREACH_VAL(Z_ARRVAL(z_ret), z_ele) {
+            if (Z_TYPE_P(z_ele) == IS_FALSE) {
+                success = 0;
+                break;
+            }
+        } ZEND_HASH_FOREACH_END();
+    }
+
+    zval_ptr_dtor_nogc(&z_ret);
+    return success;
+}
+
 void
 ra_move_key(const char *key, int key_len, zval *z_from, zval *z_to) {
 
@@ -1176,12 +1199,13 @@ ra_move_key(const char *key, int key_len, zval *z_from, zval *z_to) {
         }
 
         if (success) {
-            ra_del_key(key, key_len, z_from);
             ra_index_key(key, key_len, z_to);
         }
 
-        /* close transaction */
-        ra_index_exec(z_to, NULL, 0);
+        /* close transaction, and only delete what has safely been copied */
+        if (ra_exec_succeeded(z_to) && success) {
+            ra_del_key(key, key_len, z_from);
+        }
     }
 }
 

@@ -67,6 +67,30 @@ class Redis_Array_Test extends TestSuite
         $this->assertNotSerializable($this->ra);
     }
 
+    /* A key may only leave its old node once the new one has it. */
+    public function testRehashKeepsKeyIfCopyFails() {
+        $source = $this->ra->_hosts()[0];
+        $node = $this->ra->_instance($source);
+
+        // This node has the key as a hash, which RPUSH and so EXEC can't change.
+        $target = $this->ra->_hosts()[1];
+        $other = $this->ra->_instance($target);
+        $other->del('{rehash}list');
+        $other->hSet('{rehash}list', 'field', 'value');
+        $node->del('{rehash}list');
+        $node->rPush('{rehash}list', 'a', 'b');
+
+        $options = ['previous' => [$source], 'autorehash' => true];
+        if ($this->getAuth())
+            $options['auth'] = $this->getAuth();
+        $ra = new RedisArray([$target], $options);
+        $ra->lRange('{rehash}list', 0, -1);
+
+        $this->assertEquals(['a', 'b'], $node->lRange('{rehash}list', 0, -1));
+        $node->del('{rehash}list');
+        $other->del('{rehash}list');
+    }
+
     /* Changing where a key maps strands the data that is already stored. */
     public function testKeyMappingIsStable() {
         if (PHP_INT_SIZE != 8 || PHP_OS_FAMILY === 'Windows' || pack('S', 1) !== "\1\0")
