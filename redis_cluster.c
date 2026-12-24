@@ -92,6 +92,17 @@ static void cluster_free_queue(redisCluster *c) {
     cluster_free_fold_items(cluster_take_queue(c));
 }
 
+/* For commands that can't be queued.  Check this after converting any arguments,
+ * as that can run code which calls multi(). */
+static zend_bool cluster_require_atomic(const redisCluster *c) {
+    if (cluster_is_atomic(c)) {
+        return 1;
+    }
+
+    php_error_docref(NULL, E_WARNING, "Command can't be issued in MULTI mode");
+    return 0;
+}
+
 static void cluster_reset_multi(redisCluster *c) {
     const redisClusterNode *node;
     ZEND_HASH_FOREACH_PTR(c->nodes, node) {
@@ -760,7 +771,7 @@ static int cluster_mkey_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
     }
 
     /* Return our object if we're in MULTI mode */
-    if (!cluster_is_atomic(c))
+    if (!cluster_is_atomic(c) && Z_TYPE_P(return_value) == IS_NULL)
         RETVAL_ZVAL(getThis(), 1, 0);
 
     // Success
@@ -862,7 +873,7 @@ static int cluster_mset_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
     cluster_multi_free(&mc);
 
     /* Return our object if we're in MULTI mode */
-    if (!cluster_is_atomic(c))
+    if (!cluster_is_atomic(c) && Z_TYPE_P(return_value) == IS_NULL)
         RETVAL_ZVAL(getThis(), 1, 0);
 
     // Success
@@ -1030,6 +1041,10 @@ PHP_METHOD(RedisCluster, keys) {
     ZEND_PARSE_PARAMETERS_START(1, 1)
         Z_PARAM_STR(pat)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
+
+    if (!cluster_require_atomic(c)) {
+        RETURN_FALSE;
+    }
 
     /* Prefix and then build our command */
     cmd = redis_cmd_create_literal(c->flags, "KEYS");
@@ -2327,6 +2342,10 @@ PHP_METHOD(RedisCluster, watch) {
         zend_string_release(zstr);
     }
 
+    if (!cluster_require_atomic(c)) {
+        goto cleanup;
+    }
+
     /* WATCH must always be sent to the primary, never a replica */
     c->readonly = 0;
 
@@ -2635,9 +2654,7 @@ static void cluster_raw_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
     zval *argv;
 
     /* Commands using this pass-through don't need to be enabled in MULTI mode */
-    if (!cluster_is_atomic(c)) {
-        php_error_docref(0, E_WARNING,
-            "Command can't be issued in MULTI mode");
+    if (!cluster_require_atomic(c)) {
         RETURN_FALSE;
     }
 
@@ -2669,6 +2686,11 @@ static void cluster_raw_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw
             redis_cmd_free(cmd);
             RETURN_FALSE;
         }
+    }
+
+    if (!cluster_require_atomic(c)) {
+        redis_cmd_free(cmd);
+        RETURN_FALSE;
     }
 
     /* Send it off */
@@ -2732,6 +2754,12 @@ static void cluster_kscan_cmd(INTERNAL_FUNCTION_PARAMETERS,
         if (Z_TYPE_P(return_value) == IS_ARRAY) {
             zval_ptr_dtor_nogc(return_value);
             ZVAL_NULL(return_value);
+        }
+
+        /* Converting an argument or reading a reply can call multi() */
+        if (!cluster_require_atomic(c)) {
+            if (pat_free) efree(pat);
+            RETURN_FALSE;
         }
 
         // Create command
@@ -2904,6 +2932,12 @@ PHP_METHOD(RedisCluster, scan) {
         if (Z_TYPE_P(return_value) == IS_ARRAY) {
             zval_ptr_dtor_nogc(return_value);
             ZVAL_NULL(return_value);
+        }
+
+        /* Converting an argument or reading a reply can call multi() */
+        if (!cluster_require_atomic(c)) {
+            if (pat_free) efree(pat);
+            RETURN_FALSE;
         }
 
         /* Construct our command */
@@ -3167,9 +3201,7 @@ PHP_METHOD(RedisCluster, script) {
     const int argc = ZEND_NUM_ARGS();
 
     /* Commands using this pass-through don't need to be enabled in MULTI mode */
-    if (!cluster_is_atomic(c)) {
-        php_error_docref(0, E_WARNING,
-            "Command can't be issued in MULTI mode");
+    if (!cluster_require_atomic(c)) {
         RETURN_FALSE;
     }
 
@@ -3188,6 +3220,12 @@ PHP_METHOD(RedisCluster, script) {
         (slot = cluster_cmd_get_slot(c, &z_args[0])) < 0 ||
         (cmd = redis_build_script_cmd(argc - 1, &z_args[1])) == NULL
     ) {
+        efree(z_args);
+        RETURN_FALSE;
+    }
+
+    if (!cluster_require_atomic(c)) {
+        redis_cmd_free(cmd);
         efree(z_args);
         RETURN_FALSE;
     }

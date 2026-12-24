@@ -22,3 +22,22 @@ class WakeupCallbackValue {
         }
     }
 }
+
+/* Runs a callback, once, while an argument is converted to a string. */
+class StringCallbackValue {
+    public static $callback = null;
+    private $value;
+
+    public function __construct($value) {
+        $this->value = $value;
+    }
+
+    public function __toString(): string {
+        if (($callback = self::$callback) !== null) {
+            self::$callback = null;
+            $callback();
+        }
+
+        return $this->value;
+    }
+}

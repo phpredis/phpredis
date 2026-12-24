@@ -102,25 +102,27 @@ static int redis_phpser_signed(void) {
         } \
     } while (0)
 
-/** Set return value to false in case of we are in atomic mode or add FALSE to output array in pipeline mode */
+/* Reply handlers are passed the array to append to by exec(), and otherwise NULL.
+ * Don't look at the mode of the socket, as unserializing a value can run code
+ * that calls multi(), pipeline(), or discard(). */
+
+/** Set return value to false, or add FALSE to the results of exec() */
 #define REDIS_RESPONSE_ERROR(redis_sock, z_tab) \
     do { \
-        if (redis_sock_is_atomic(redis_sock)) { \
+        if ((z_tab) == NULL) { \
             RETVAL_FALSE; \
         } else { \
-            ZEND_ASSERT(z_tab != NULL); \
             add_next_index_bool(z_tab, 0); \
         } \
     } while (0)
 
-/** Set return value to `zval` in case of we are in atomic mode or add `zval` to output array in pipeline mode */
+/** Set return value to `zval`, or add it to the results of exec() */
 #define REDIS_RETURN_ZVAL(redis_sock, z_tab, zval) \
     do { \
-        if (redis_sock_is_atomic(redis_sock)) { \
+        if ((z_tab) == NULL) { \
             /* Move value of `zval` to `return_value` */ \
             ZVAL_COPY_VALUE(return_value, &zval); \
         } else { \
-            ZEND_ASSERT(z_tab != NULL); \
             zend_hash_next_index_insert_new(Z_ARRVAL_P(z_tab), &zval); \
         } \
     } while (0)
@@ -1259,7 +1261,7 @@ redis_bulk_double_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 
     ret = zend_strtod(response, NULL);
     efree(response);
-    if (redis_sock_is_atomic(redis_sock)) {
+    if (z_tab == NULL) {
         RETVAL_DOUBLE(ret);
     } else {
         add_next_index_double(z_tab, ret);
@@ -1300,7 +1302,7 @@ redis_type_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     }
 
     efree(response);
-    if (redis_sock_is_atomic(redis_sock)) {
+    if (z_tab == NULL) {
         RETVAL_LONG(l);
     } else {
         add_next_index_long(z_tab, l);
@@ -1797,7 +1799,7 @@ redis_boolean_response_impl(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     if (ret && success_callback != NULL) {
         success_callback(redis_sock);
     }
-    if (redis_sock_is_atomic(redis_sock)) {
+    if (z_tab == NULL) {
         RETVAL_BOOL(ret);
     } else {
         add_next_index_bool(z_tab, ret);
@@ -1857,7 +1859,7 @@ PHP_REDIS_API int redis_long_response(INTERNAL_FUNCTION_PARAMETERS,
     overflow = (errno == ERANGE) || ret < ZEND_LONG_MIN || ret > ZEND_LONG_MAX;
 
     /* Values that do not fit a zend_long stay decimal strings, in either direction. */
-    if (redis_sock_is_atomic(redis_sock)) {
+    if (z_tab == NULL) {
         if (overflow) {
             RETVAL_STRINGL(num, num_len);
         } else {
@@ -2370,7 +2372,7 @@ redis_hello_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
         ZEND_UNREACHABLE();
     }
 
-    if (redis_sock_is_atomic(redis_sock)) {
+    if (z_tab == NULL) {
         RETVAL_ZVAL(&z_ret, 0, 1);
     } else {
         add_next_index_zval(z_tab, &z_ret);
@@ -2379,7 +2381,7 @@ redis_hello_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     return SUCCESS;
 
 fail:
-    if (redis_sock_is_atomic(redis_sock)) {
+    if (z_tab == NULL) {
         RETVAL_FALSE;
     } else {
         add_next_index_bool(z_tab, 0);
@@ -3374,7 +3376,7 @@ redis_1_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
         efree(response);
     }
 
-    if (redis_sock_is_atomic(redis_sock)) {
+    if (z_tab == NULL) {
         RETVAL_BOOL(ret);
     } else {
         add_next_index_bool(z_tab, ret);
@@ -3426,7 +3428,7 @@ redis_bulk_withmeta_response(INTERNAL_FUNCTION_PARAMETERS,
 
     redis_with_metadata(&zret, &zbulk, len);
 
-    if (redis_sock_is_atomic(redis_sock)) {
+    if (z_tab == NULL) {
         RETVAL_ZVAL(&zret, 0, 1);
     } else {
         add_next_index_zval(z_tab, &zret);
@@ -3450,7 +3452,7 @@ redis_ping_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
         REDIS_RESPONSE_ERROR(redis_sock, z_tab);
         return FAILURE;
     }
-    if (redis_sock_is_atomic(redis_sock)) {
+    if (z_tab == NULL) {
         RETVAL_STRINGL(response, response_len);
     } else {
         add_next_index_stringl(z_tab, response, response_len);

@@ -35,7 +35,7 @@ static zend_always_inline zend_bool cluster_is_ask(const char *p, size_t len) {
 
 /* Helper that either returns false or adds false in multi mode */
 #define CLUSTER_RETURN_FALSE(c) \
-    if(cluster_is_atomic(c)) { \
+    if(!cluster_in_exec(c)) { \
         RETURN_FALSE; \
     } else { \
         add_next_index_bool(&c->multi_resp, 0); \
@@ -44,7 +44,7 @@ static zend_always_inline zend_bool cluster_is_ask(const char *p, size_t len) {
 
 /* Helper to either return a bool value or add it to MULTI response */
 #define CLUSTER_RETURN_BOOL(c, b) \
-    if(cluster_is_atomic(c)) { \
+    if(!cluster_in_exec(c)) { \
         RETURN_BOOL(b); \
     } else { \
         add_next_index_bool(&c->multi_resp, b); \
@@ -52,7 +52,7 @@ static zend_always_inline zend_bool cluster_is_ask(const char *p, size_t len) {
 
 /* Helper to respond with a double or add it to our MULTI response */
 #define CLUSTER_RETURN_DOUBLE(c, d) \
-    if(cluster_is_atomic(c)) { \
+    if(!cluster_in_exec(c)) { \
         RETURN_DOUBLE(d); \
     } else { \
         add_next_index_double(&c->multi_resp, d); \
@@ -60,7 +60,7 @@ static zend_always_inline zend_bool cluster_is_ask(const char *p, size_t len) {
 
 /* Helper to return a string value */
 #define CLUSTER_RETURN_STRING(c, str, len) \
-    if(cluster_is_atomic(c)) { \
+    if(!cluster_in_exec(c)) { \
         RETVAL_STRINGL(str, len); \
     } else { \
         add_next_index_stringl(&c->multi_resp, str, len); \
@@ -68,7 +68,7 @@ static zend_always_inline zend_bool cluster_is_ask(const char *p, size_t len) {
 
 /* Return a LONG value */
 #define CLUSTER_RETURN_LONG(c, val) \
-    if(cluster_is_atomic(c)) { \
+    if(!cluster_in_exec(c)) { \
         RETURN_LONG(val); \
     } else { \
         add_next_index_long(&c->multi_resp, val); \
@@ -261,6 +261,14 @@ static zend_always_inline zend_bool
 cluster_is_atomic(const redisCluster *c)
 {
     return c->flags->mode != MULTI;
+}
+
+/* Whether a reply belongs in the results of exec().  Being in MULTI mode isn't
+ * enough, as unserializing a value can run code that calls multi(). */
+static zend_always_inline zend_bool
+cluster_in_exec(const redisCluster *c)
+{
+    return !cluster_is_atomic(c) && !Z_ISUNDEF(c->multi_resp);
 }
 
 /* RedisCluster response processing callback */

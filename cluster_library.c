@@ -2148,7 +2148,7 @@ PHP_REDIS_API void cluster_bulk_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster 
 
     cluster_bulk_resp_to_zval(c, &zret);
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETVAL_ZVAL(&zret, 0, 1);
     } else {
         add_next_index_zval(&c->multi_resp, &zret);
@@ -2165,7 +2165,7 @@ cluster_bulk_withmeta_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
 
     redis_with_metadata(&zmeta, &zbulk, c->reply_len);
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETVAL_ZVAL(&zmeta, 0, 1);
     } else {
         add_next_index_zval(&c->multi_resp, &zmeta);
@@ -2252,7 +2252,7 @@ cluster_lpos_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c, RedisCmdCtx ctx
         ZVAL_FALSE(&zret);
     }
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETVAL_ZVAL(&zret, 0, 1);
     } else {
         add_next_index_zval(&c->multi_resp, &zret);
@@ -2273,7 +2273,7 @@ cluster_geosearch_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         ZVAL_FALSE(&zret);
     }
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETVAL_ZVAL(&zret, 0, 1);
     } else {
         add_next_index_zval(&c->multi_resp, &zret);
@@ -2420,7 +2420,7 @@ cluster_long_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     /* Out of range values become decimal strings, as in standalone replies. */
     zval zv;
     redis_zval_long_long(&zv, c->reply_len);
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         ZVAL_COPY_VALUE(return_value, &zv);
     } else {
         add_next_index_zval(&c->multi_resp, &zv);
@@ -2728,7 +2728,7 @@ cluster_variant_resp_generic(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     }
 
     // Handle ATOMIC vs. MULTI mode in a separate switch
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         switch(r->type) {
             case TYPE_INT:
                 redis_zval_long_long(return_value, r->integer);
@@ -2868,7 +2868,7 @@ cluster_gen_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     }
 
     // Success, make this array our return value
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETVAL_ZVAL(&z_result, 0, 1);
     } else {
         add_next_index_zval(&c->multi_resp, &z_result);
@@ -2965,7 +2965,7 @@ PHP_REDIS_API void cluster_info_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster 
     efree(info);
 
     // Return our array
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETVAL_ZVAL(&z_result, 0, 1);
     } else {
         add_next_index_zval(&c->multi_resp, &z_result);
@@ -2993,7 +2993,7 @@ PHP_REDIS_API void cluster_client_list_resp(INTERNAL_FUNCTION_PARAMETERS, redisC
     redis_parse_client_list_response(info, &z_result);
     efree(info);
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETVAL_ZVAL(&z_result, 0, 1);
     } else {
         add_next_index_zval(&c->multi_resp, &z_result);
@@ -3021,7 +3021,7 @@ cluster_xrange_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         CLUSTER_RETURN_FALSE(c);
     }
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETVAL_ZVAL(&z_messages, 0, 1);
     } else {
         add_next_index_zval(&c->multi_resp, &z_messages);
@@ -3052,7 +3052,7 @@ cluster_xread_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         }
     }
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETVAL_ZVAL(&z_streams, 0, 1);
     } else {
         add_next_index_zval(&c->multi_resp, &z_streams);
@@ -3081,7 +3081,7 @@ cluster_xclaim_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         CLUSTER_RETURN_FALSE(c);
     }
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETVAL_ZVAL(&z_msg, 0, 1);
     } else {
         add_next_index_zval(&c->multi_resp, &z_msg);
@@ -3107,7 +3107,7 @@ cluster_vemb_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
     if (redis_read_vemb_response(c->cmd_sock, &z_ret, c->reply_len) != SUCCESS)
         goto fail;
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETURN_ZVAL(&z_ret, 0, 1);
     } else {
         add_next_index_zval(&c->multi_resp, &z_ret);
@@ -3137,7 +3137,7 @@ cluster_vinfo_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         CLUSTER_RETURN_FALSE(c);
     }
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETURN_ZVAL(&z_ret, 0, 1);
     }
 
@@ -3173,7 +3173,7 @@ cluster_vgetattr_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
 
     efree(str);
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETURN_ZVAL(&z_ret, 0, 1);
     } else {
         add_next_index_zval(&c->multi_resp, &z_ret);
@@ -3198,7 +3198,7 @@ cluster_vlinks_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         CLUSTER_RETURN_FALSE(c);
     }
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETURN_ZVAL(&z_ret, 0, 1);
     } else {
         add_next_index_zval(&c->multi_resp, &z_ret);
@@ -3228,7 +3228,7 @@ cluster_xinfo_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         CLUSTER_RETURN_FALSE(c);
     }
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETURN_ZVAL(&z_ret, 0, 1);
     }
     add_next_index_zval(&c->multi_resp, &z_ret);
@@ -3249,7 +3249,7 @@ cluster_mpop_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c, RedisCmdCtx ctx
         CLUSTER_RETURN_FALSE(c);
     }
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETURN_ZVAL(&z_ret, 0, 0);
     }
     add_next_index_zval(&c->multi_resp, &z_ret);
@@ -3272,7 +3272,7 @@ cluster_acl_custom_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
         CLUSTER_RETURN_FALSE(c);
     }
 
-    if (cluster_is_atomic(c)) {
+    if (!cluster_in_exec(c)) {
         RETURN_ZVAL(&z_ret, 0, 1);
     }
     add_next_index_zval(&c->multi_resp, &z_ret);
@@ -3407,7 +3407,7 @@ cluster_mbulk_mget_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
 
     // If this is the tail of our multi command, we can set our returns
     if (mctx->last) {
-        if (cluster_is_atomic(c)) {
+        if (!cluster_in_exec(c)) {
             RETVAL_ZVAL(z_multi, 1, 0);
         } else {
             Z_ADDREF_P(z_multi);
@@ -3443,7 +3443,7 @@ cluster_msetnx_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
 
     // Set return value if it's our last response
     if (mctx->last) {
-        if (cluster_is_atomic(c)) {
+        if (!cluster_in_exec(c)) {
             RETVAL_ZVAL(z_multi, 1, 0);
         } else {
             Z_ADDREF_P(z_multi);
@@ -3476,7 +3476,7 @@ cluster_del_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c, RedisCmdCtx ctx)
     }
 
     if (mctx->last) {
-        if (cluster_is_atomic(c)) {
+        if (!cluster_in_exec(c)) {
             ZVAL_LONG(return_value, Z_LVAL_P(z_multi));
         } else {
             add_next_index_long(&c->multi_resp, Z_LVAL_P(z_multi));
@@ -3501,7 +3501,7 @@ PHP_REDIS_API void cluster_mset_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster 
 
     // Set our return if it's the last call
     if (mctx->last) {
-        if (cluster_is_atomic(c)) {
+        if (!cluster_in_exec(c)) {
             ZVAL_BOOL(return_value, zend_is_true(z_multi));
         } else {
             add_next_index_bool(&c->multi_resp, zend_is_true(z_multi));

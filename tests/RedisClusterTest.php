@@ -2104,6 +2104,34 @@ class Redis_Cluster_Test extends Redis_Test {
         $this->redis->del('{opt}list', '{opt}stream');
     }
 
+    /* Converting an argument can enter MULTI after we have checked for it. */
+    public function testMultiWhileConvertingArguments() {
+        require_once __DIR__ . '/SerializationHelpers.php';
+
+        $value = new StringCallbackValue('value');
+        $commands = [
+            function ($client) use ($value) { return $client->pubsub('key', 'NUMSUB', $value); },
+            function ($client) use ($value) { return $client->script('key', 'EXISTS', $value); },
+            function ($client) use ($value) { return $client->watch('key', $value); },
+            function ($client) use ($value) { return $client->sscan('key', $it, $value); },
+            function ($client) use ($value) { return $client->scan($it, 'key', $value); },
+        ];
+
+        foreach ($commands as $command) {
+            $client = $this->newInstance();
+            StringCallbackValue::$callback = function () use ($client) {
+                $client->multi();
+            };
+            $this->assertFalse(@$command($client));
+            $this->assertEquals(Redis::MULTI, $client->getMode());
+
+            $client->set('key', 'value');
+            $this->assertEquals([true], $client->exec());
+        }
+
+        $this->redis->del('key');
+    }
+
     public function testWaitInvalidNode() {
         $this->assertFalse(@$this->redis->wait([], 0, 0));
         $this->assertFalse(@$this->redis->waitaof([], 0, 0, 0));

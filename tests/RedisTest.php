@@ -9194,6 +9194,43 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    /* The reply being read must still go to the command that asked for it. */
+    public function testMultiWhileUnserializing() {
+        require_once __DIR__ . '/SerializationHelpers.php';
+
+        $value = new WakeupCallbackValue(1);
+        $commands = [
+            ['get', '{wakeup}key'],
+            ['getEx', '{wakeup}key', ['persist' => true]],
+            ['mget', ['{wakeup}key']],
+            ['hGet', '{wakeup}hash', 'a'],
+            ['hGetAll', '{wakeup}hash'],
+            ['sMembers', '{wakeup}set'],
+        ];
+
+        $client = $this->newInstance();
+        $client->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_PHP);
+        $client->set('{wakeup}key', $value);
+        $client->hSet('{wakeup}hash', 'a', $value);
+        $client->sAdd('{wakeup}set', $value);
+
+        foreach ($commands as $command) {
+            $method = array_shift($command);
+            $expected = $client->$method(...$command);
+
+            WakeupCallbackValue::$callback = function () use ($client) {
+                $client->multi();
+            };
+            $this->assertEquals(serialize($expected), serialize($client->$method(...$command)));
+
+            /* We are in MULTI now, and only what follows is part of it */
+            $client->exists('{wakeup}key');
+            $this->assertEquals([1], $client->exec());
+        }
+
+        $client->del('{wakeup}key', '{wakeup}hash', '{wakeup}set');
+    }
+
     /* Serializers clean up on failure, which used to free whatever the reply
      * was going to overwrite. */
     public function testTruncatedSerializedValues() {
