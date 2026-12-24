@@ -1711,6 +1711,51 @@ class Redis_Cluster_Test extends Redis_Test {
         }
     }
 
+    public function testClientLimitReached() {
+        if ($this->getRedisClusterClass() !== RedisCluster::class)
+            $this->markTestSkipped('Exercises PhpRedis client-limit refusal handling');
+        if (!function_exists('proc_open'))
+            $this->markTestSkipped('Requires proc_open for the simulated cluster');
+
+        $cmd = SessionHelpers\PhpSpawner::cmd('clusterAskRedirect.php') . 'unknown';
+        $process = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->assertTrue(is_resource($process));
+        stream_set_timeout($pipes[1], 15);
+        $client = null;
+        try {
+            $nodes = json_decode(fgets($pipes[1]), true);
+            $this->assertIsArray($nodes, 2);
+            $client = new RedisCluster(null, [implode(':', $nodes[0])], 1, 1);
+
+            $ex = null;
+            try {
+                $client->get('{foo}:full');
+            } catch (RedisClusterException $ex) {
+                $previous = $ex->getPrevious();
+                $this->assertTrue($previous instanceof RedisException);
+                $this->assertEquals('ERR max number of clients + cluster connections reached',
+                                    $previous->getMessage());
+            }
+            $this->assertTrue($ex instanceof RedisClusterException);
+            $this->assertNull($client->getLastError());
+
+            $this->assertEquals('target-value', $client->get('{foo}:ask'));
+
+            unset($client);
+            fwrite($pipes[0], "stop\n");
+            $this->assertIsArray(json_decode(fgets($pipes[1]), true));
+        } finally {
+            unset($client);
+            fclose($pipes[0]);
+            proc_terminate($process);
+            fclose($pipes[1]);
+            $stderr = stream_get_contents($pipes[2]);
+            fclose($pipes[2]);
+            proc_close($process);
+            $this->assertEquals('', $stderr);
+        }
+    }
+
     public function testReadonlyFailureDoesNotLeakException() {
         if ($this->getRedisClusterClass() !== RedisCluster::class)
             $this->markTestSkipped('Exercises PhpRedis control-reply failure handling');

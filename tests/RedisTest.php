@@ -9148,6 +9148,46 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    public function testClientLimitReached() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis client-limit refusal handling');
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        list($host, $port) = explode(':', stream_socket_get_name($server, false));
+
+        $commands = [
+            function ($client) { return $client->get('key'); },
+            function ($client) { return $client->mGet(['key']); },
+            function ($client) { return $client->rawCommand('PING'); },
+            function ($client) { $cursor = null; return $client->scan($cursor); },
+            function ($client) { return $client->pipeline()->get('key')->exec(); },
+        ];
+
+        try {
+            foreach ($commands as $command) {
+                $client = new Redis();
+                $peer = null;
+                try {
+                    $this->assertTrue($client->connect($host, (int)$port, 1, null, 0, 1));
+                    $peer = stream_socket_accept($server, 1);
+                    $this->assertTrue(is_resource($peer));
+                    fwrite($peer, "-ERR max number of clients reached\r\n");
+
+                    $this->assertThrowsMatch($client, $command, '/^ERR max number of clients reached$/');
+                    $this->assertFalse($client->isConnected());
+                    $this->assertEquals(Redis::ATOMIC, $client->getMode());
+                    $this->assertNull($client->getLastError());
+                } finally {
+                    unset($client);
+                    if (is_resource($peer)) fclose($peer);
+                }
+            }
+        } finally {
+            fclose($server);
+        }
+    }
+
     /* STREAMS */
 
     protected function addStreamEntries($key, $count) {
