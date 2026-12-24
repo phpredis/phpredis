@@ -385,8 +385,8 @@ redis_sock_invalid_len(RedisSock *redis_sock)
  * accumulator can't overflow). Since a bad length means we can't frame the
  * rest of the stream, anything else disconnects and throws. */
 static zend_always_inline int
-redis_sock_parse_len(RedisSock *redis_sock, const char *str, const char *end,
-                     long long max, long long *len)
+redis_sock_parse_len_inline(RedisSock *redis_sock, const char *str, const char *end,
+                            long long max, long long *len)
 {
     const char *p = str;
     long long n = 0;
@@ -396,7 +396,7 @@ redis_sock_parse_len(RedisSock *redis_sock, const char *str, const char *end,
         return SUCCESS;
     }
 
-    for (; *p >= '0' && *p <= '9'; p++) {
+    for (; p < end && *p >= '0' && *p <= '9'; p++) {
         n = n * 10 + (*p - '0');
         if (n > max) {
             return redis_sock_invalid_len(redis_sock);
@@ -411,8 +411,15 @@ redis_sock_parse_len(RedisSock *redis_sock, const char *str, const char *end,
     return SUCCESS;
 }
 
-static int
-read_mbulk_header(RedisSock *redis_sock, int *nelem)
+PHP_REDIS_API int
+redis_sock_parse_len(RedisSock *redis_sock, const char *str, const char *end,
+                     long long max, long long *len)
+{
+    return redis_sock_parse_len_inline(redis_sock, str, end, max, len);
+}
+
+PHP_REDIS_API int
+redis_read_mbulk_header(RedisSock *redis_sock, int *nelem)
 {
     char line[4096];
     size_t len;
@@ -422,9 +429,11 @@ read_mbulk_header(RedisSock *redis_sock, int *nelem)
         return FAILURE;
     }
 
-    if (*line != TYPE_MULTIBULK) {
-        if (*line == TYPE_ERR) {
+    if (len == 0 || *line != TYPE_MULTIBULK) {
+        if (len > 0 && *line == TYPE_ERR) {
             redis_sock_set_err(redis_sock, line + 1, len - 1);
+        } else if (len == 0 || (*line != TYPE_LINE && *line != TYPE_INT)) {
+            redis_sock_disconnect(redis_sock, 1, 1);
         }
         return FAILURE;
     }
@@ -432,7 +441,7 @@ read_mbulk_header(RedisSock *redis_sock, int *nelem)
     {
         long long n;
 
-        if (redis_sock_parse_len(redis_sock, line + 1, line + len, INT_MAX, &n) < 0) {
+        if (redis_sock_parse_len_inline(redis_sock, line + 1, line + len, INT_MAX, &n) < 0) {
             return FAILURE;
         }
         *nelem = n;
@@ -440,6 +449,8 @@ read_mbulk_header(RedisSock *redis_sock, int *nelem)
 
     return SUCCESS;
 }
+
+#define read_mbulk_header redis_read_mbulk_header
 
 PHP_REDIS_API int
 redis_check_eof(RedisSock *redis_sock, zend_bool no_retry, zend_bool no_throw)
@@ -1815,7 +1826,11 @@ redis_mbulk_reply_zipped(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
         redis_array_init_reply(&z_multi_result, numElems); /* pre-allocate array for multi's results. */
 
         /* Grab our key, value, key, value array */
-        redis_mbulk_reply_loop(redis_sock, &z_multi_result, numElems, unserialize);
+        if (redis_mbulk_reply_loop(redis_sock, &z_multi_result, numElems, unserialize) == FAILURE) {
+            zval_ptr_dtor_nogc(&z_multi_result);
+            REDIS_RESPONSE_ERROR(redis_sock, z_tab);
+            return FAILURE;
+        }
 
         /* Zip keys and values */
         array_zip_values_and_scores(redis_sock, &z_multi_result, decode);

@@ -21,6 +21,7 @@ redis_sentinel_init_object_handlers(void)
            sizeof(redis_sentinel_object_handlers));
     redis_sentinel_object_handlers.offset = offsetof(redis_sentinel_object, std);
     redis_sentinel_object_handlers.free_obj = free_redis_sentinel_object;
+    redis_sentinel_object_handlers.clone_obj = NULL;
 }
 
 zend_object *
@@ -40,32 +41,34 @@ PHP_REDIS_API int
 sentinel_mbulk_reply_zipped_assoc(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
                                   zval *z_tab, RedisCmdCtx ctx)
 {
-    char inbuf[4096];
     int i, nelem;
-    size_t len;
     zval z_ret;
 
     /* Throws exception on failure */
-    if (redis_sock_gets(redis_sock, inbuf, sizeof(inbuf) - 1, &len) < 0) {
+    if (redis_read_mbulk_header(redis_sock, &nelem) < 0) {
         RETVAL_FALSE;
         return FAILURE;
     }
 
-    if (*inbuf != TYPE_MULTIBULK) {
-        if (*inbuf == TYPE_ERR) {
-            redis_sock_set_err(redis_sock, inbuf + 1, len - 1);
+    if (nelem < 1) {
+        ZVAL_EMPTY_ARRAY(&z_ret);
+    } else {
+        redis_array_init_reply(&z_ret, nelem);
+        for (i = 0; i < nelem; ++i) {
+            zval z_ele;
+
+            ZVAL_UNDEF(&z_ele);
+            if (redis_mbulk_reply_zipped_raw(execute_data, &z_ele, redis_sock,
+                                             NULL, ctx) != SUCCESS ||
+                redis_sock_read_failed(redis_sock))
+            {
+                zval_ptr_dtor_nogc(&z_ele);
+                zval_ptr_dtor_nogc(&z_ret);
+                RETVAL_FALSE;
+                return FAILURE;
+            }
+            add_next_index_zval(&z_ret, &z_ele);
         }
-
-        RETVAL_FALSE;
-        return FAILURE;
-    }
-    array_init(&z_ret);
-    nelem = atoi(inbuf + 1);
-    for (i = 0; i < nelem; ++i) {
-        /* redis_mbulk_reply_zipped_raw calls redis_mbulk_reply_zipped
-         * which puts result into return_value via RETVAL_ZVAL */
-        redis_mbulk_reply_zipped_raw(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock, z_tab, ctx);
-        add_next_index_zval(&z_ret, return_value);
     }
 
     RETVAL_ZVAL(&z_ret, 0, 1);
