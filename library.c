@@ -3558,7 +3558,9 @@ redis_sock_configure(RedisSock *redis_sock, HashTable *opts)
                 return FAILURE;
             }
             interval = zval_get_double(val);
-            if (!zend_finite(interval) || interval < 0 || interval > (double)(LONG_MAX / 1000)) {
+            if (!zend_finite(interval) || interval < 0 || interval > INT_MAX ||
+                interval > LONG_MAX / 1000)
+            {
                 REDIS_VALUE_EXCEPTION("Invalid retry interval");
                 return FAILURE;
             }
