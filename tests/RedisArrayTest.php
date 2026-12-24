@@ -180,12 +180,12 @@ class Redis_Array_Test extends TestSuite
     }
 
     /* Scan a whole key and return the overall result */
-    protected function execKeyScan($cmd, $key) {
+    protected function execKeyScan($cmd, $key, ...$args) {
         $res = [];
 
         $it = NULL;
         do {
-            $chunk = $this->ra->$cmd($key, $it);
+            $chunk = $this->ra->$cmd($key, $it, ...$args);
             if ($chunk === false && $it !== NULL)
                 continue;
             $this->assertIsArray($chunk);
@@ -219,6 +219,13 @@ class Redis_Array_Test extends TestSuite
         $this->assertTrue(count($z_scan) == count($z_vals) &&
                           count(array_diff_key($z_vals, $z_scan)) == 0 &&
                           array_sum($z_scan) == array_sum($z_vals));
+
+        // A null pattern, as needed to pass only a count
+        $this->assertEquals($h_vals, $this->execKeyScan('hScan', 'scan-hash', null, 100));
+
+        $it = NULL;
+        $host = $this->ra->_target('scan-hash');
+        $this->assertIsArray($this->ra->scan($it, $host, null, 100));
     }
 }
 
