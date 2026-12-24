@@ -2393,11 +2393,12 @@ PHP_METHOD(RedisCluster, exec) {
     /* EXEC must always go to the primary */
     c->readonly = 0;
 
-    // First pass, send EXEC and abort on failure
+    /* First pass, send EXEC and abort on failure.  Disconnecting ends the open
+     * transactions and drops the replies of nodes that have run theirs. */
     fi = c->multi_head;
     while (fi) {
         if (fi->slot >= REDIS_CLUSTER_SLOTS || c->master[fi->slot] == NULL) {
-            cluster_abort_exec(c);
+            cluster_disconnect(c, 1);
             CLUSTER_THROW_EXCEPTION("Error processing EXEC across the cluster", 0);
             cluster_free_queue(c);
             cluster_reset_multi(c);
@@ -2405,7 +2406,7 @@ PHP_METHOD(RedisCluster, exec) {
         }
         if (cluster_slot_master_sock(c, fi->slot)->mode == MULTI) {
             if (cluster_send_exec(c, fi->slot) < 0) {
-                cluster_abort_exec(c);
+                cluster_disconnect(c, 1);
                 CLUSTER_THROW_EXCEPTION("Error processing EXEC across the cluster", 0);
 
                 // Free our queue, reset MULTI state

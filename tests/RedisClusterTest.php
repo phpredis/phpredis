@@ -1658,6 +1658,40 @@ class Redis_Cluster_Test extends Redis_Test {
         }
     }
 
+    /* When EXEC fails on one node, the results of another must not be taken
+     * for the reply to a later command. */
+    public function testFailedExecDropsOtherReplies() {
+        if ($this->getRedisClusterClass() !== RedisCluster::class)
+            $this->markTestSkipped('Exercises PhpRedis transaction failure handling');
+        if (!function_exists('proc_open'))
+            $this->markTestSkipped('Requires proc_open for the simulated cluster');
+
+        $cmd = SessionHelpers\PhpSpawner::cmd('clusterAskRedirect.php') . 'known';
+        $process = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->assertTrue(is_resource($process));
+        stream_set_timeout($pipes[1], 15);
+        $client = null;
+        try {
+            $nodes = json_decode(fgets($pipes[1]), true);
+            $this->assertIsArray($nodes, 2);
+            $client = new RedisCluster(null, [implode(':', $nodes[0])], 1, 1);
+
+            // {foo} is on the first node.  k10322 is in slot 16383, on the second.
+            $this->assertThrowsMatch($client, function ($client) {
+                $client->multi()->get('{foo}')->get('k10322')->exec();
+            }, '/Error processing EXEC/');
+            $info = $client->info($nodes[0]);
+            $this->assertEquals('7.0.0', $info['redis_version'] ?? null);
+        } finally {
+            unset($client);
+            fclose($pipes[0]);
+            proc_terminate($process);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            proc_close($process);
+        }
+    }
+
     public function testReconnectSkipsAskTargets() {
         if ($this->getRedisClusterClass() !== RedisCluster::class)
             $this->markTestSkipped('Exercises PhpRedis ASK node bookkeeping');

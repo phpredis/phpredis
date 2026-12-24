@@ -3326,6 +3326,8 @@ PHP_REDIS_API void cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS,
     const clusterFoldItem *fi = c->multi_head;
     while (fi) {
         if (fi->slot >= REDIS_CLUSTER_SLOTS || c->master[fi->slot] == NULL) {
+            /* Other nodes may still have replies that we haven't read */
+            cluster_disconnect(c, 1);
             zval_ptr_dtor_nogc(multi_resp);
             RETURN_FALSE;
         }
@@ -3338,6 +3340,8 @@ PHP_REDIS_API void cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS,
             c->cmd_sock = cluster_slot_master_sock(c, fi->slot);
 
             if (cluster_check_response(c, &c->reply_type) < 0) {
+                /* Other nodes may still have replies that we haven't read */
+                cluster_disconnect(c, 1);
                 zval_ptr_dtor_nogc(multi_resp);
                 RETURN_FALSE;
             }

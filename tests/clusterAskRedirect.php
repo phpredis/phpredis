@@ -30,7 +30,7 @@ function readCommand($peer): ?array {
 }
 
 $known = $argv[1] === 'known';
-$listeners = $nodes = $peers = $owners = $asking = [];
+$listeners = $nodes = $peers = $owners = $asking = $queued = [];
 $stats = ['connections' => [0, 0], 'asking' => 0, 'keys' => [0, 0]];
 $moved = $drop_auth = false;
 for ($i = 0; $i < 2; $i++) {
@@ -113,6 +113,21 @@ while (true) {
             $asking[$id] = true;
             $stats['asking']++;
             $reply = "+OK\r\n";
+        } elseif ($args === ['MULTI']) {
+            $queued[$id] = 0;
+            $reply = "+OK\r\n";
+        } elseif ($args === ['EXEC']) {
+            if ($node === 1) {
+                // Fail after the primary has run its part of the transaction.
+                fclose($stream);
+                unset($peers[$id], $owners[$id], $asking[$id], $queued[$id]);
+                continue;
+            }
+            $reply = resp(array_fill(0, $queued[$id], 'exec-value'));
+            unset($queued[$id]);
+        } elseif (isset($queued[$id])) {
+            $queued[$id]++;
+            $reply = "+QUEUED\r\n";
         } elseif ($args[0] === 'GET') {
             if ($node === 0) {
                 // The hash tag "foo" belongs to slot 12182.
