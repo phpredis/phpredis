@@ -137,7 +137,7 @@ typedef struct redisCluster {
     RedisSock *flags;
 
     /* How long in milliseconds should we wait when being bounced around */
-    long waitms;
+    long long waitms;
 
     /* Are we flagged as being in readonly mode, meaning we could fall back to
      * a given master's slave */
@@ -308,7 +308,7 @@ typedef struct clusterMultiCtx {
 typedef struct clusterMultiCmd {
     /* Keyword and keyword length */
     const char *kw;
-    int  kw_len;
+    size_t kw_len;
 
     /* Arguments in our payload */
     int argc;
@@ -342,7 +342,7 @@ int cluster_dist_add_key(const redisCluster *c, HashTable *ht, zend_string *key)
 
 /* Aggregation for multi commands like MGET, MSET, and MSETNX */
 static zend_always_inline void
-cluster_multi_init(clusterMultiCmd *mc, const char *kw, int kw_len)
+cluster_multi_init(clusterMultiCmd *mc, const char *kw, size_t kw_len)
 {
     mc->kw = kw;
     mc->kw_len = kw_len;
@@ -357,7 +357,7 @@ cluster_multi_clear(clusterMultiCmd *mc)
 }
 
 void cluster_multi_free(clusterMultiCmd *mc);
-void cluster_multi_add(clusterMultiCmd *mc, const char *data, int data_len);
+void cluster_multi_add(clusterMultiCmd *mc, const char *data, size_t data_len);
 void cluster_multi_fini(clusterMultiCmd *mc);
 
 /* Hash a key to it's slot, using the Redis Cluster hash algorithm */
@@ -377,8 +377,28 @@ zend_string *cluster_hash_seeds(zend_string **seeds, uint32_t nseeds);
 /* Get the current time in milliseconds */
 long long mstime(void);
 
+static zend_always_inline long long
+cluster_calc_waitms(double timeout, double read_timeout)
+{
+    double sum;
+
+    if (!zend_finite(timeout) || !zend_finite(read_timeout)) {
+        return 0;
+    }
+
+    sum = 1000.0 * (timeout + read_timeout);
+    if (!zend_finite(sum) || sum < -1000.0) {
+        return -1000;
+    }
+    if (sum > 2000.0 * (double)INT_MAX) {
+        return 2000LL * INT_MAX;
+    }
+
+    return (long long)sum;
+}
+
 PHP_REDIS_API short cluster_send_command(redisCluster *c, short slot,
-    const char *cmd, int cmd_len);
+    const char *cmd, size_t cmd_len);
 
 static zend_always_inline short
 cluster_send_rcmd(redisCluster *c, RedisCmd *cmd)
@@ -405,7 +425,7 @@ PHP_REDIS_API int cluster_abort_exec(redisCluster *c);
 PHP_REDIS_API short cluster_find_slot(const redisCluster *c, const char *host,
     unsigned short port);
 PHP_REDIS_API int cluster_send_slot(redisCluster *c, short slot, const char *cmd,
-    int cmd_len, REDIS_REPLY_TYPE rtype);
+    size_t cmd_len, REDIS_REPLY_TYPE rtype);
 
 PHP_REDIS_API redisCluster *cluster_create(double timeout, double read_timeout,
     int failover, int persistent);
