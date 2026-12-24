@@ -3,11 +3,25 @@
 #include "backoff.h"
 
 static zend_ulong random_range(zend_ulong min, zend_ulong max) {
+    if (min > (zend_ulong)ZEND_LONG_MAX) {
+        min = (zend_ulong)ZEND_LONG_MAX;
+    }
+    if (max > (zend_ulong)ZEND_LONG_MAX) {
+        max = (zend_ulong)ZEND_LONG_MAX;
+    }
     if (max < min) {
-        return php_mt_rand_range(max, min);
+        return php_mt_rand_range((zend_long)max, (zend_long)min);
     }
 
-    return php_mt_rand_range(min, max);
+    return php_mt_rand_range((zend_long)min, (zend_long)max);
+}
+
+static zend_ulong backoff_exp_capped(const struct RedisBackoff *self, unsigned int retry_index) {
+    const unsigned int pow = MIN(retry_index, 10U);
+    if (self->base >= self->cap || self->base > (self->cap >> pow)) {
+        return self->cap;
+    }
+    return self->base << pow;
 }
 
 static zend_ulong redis_default_backoff(struct RedisBackoff *self, unsigned int retry_index) {
@@ -26,28 +40,25 @@ static zend_ulong redis_uniform_backoff(struct RedisBackoff *self, unsigned int 
 }
 
 static zend_ulong redis_exponential_backoff(struct RedisBackoff *self, unsigned int retry_index) {
-    zend_ulong pow = MIN(retry_index, 10);
-    zend_ulong backoff = self->base * (1 << pow);
-    return MIN(self->cap, backoff);
+    return backoff_exp_capped(self, retry_index);
 }
 
 static zend_ulong redis_full_jitter_backoff(struct RedisBackoff *self, unsigned int retry_index) {
-    zend_ulong pow = MIN(retry_index, 10);
-    zend_ulong backoff = self->base * (1 << pow);
-    zend_ulong cap = MIN(self->cap, backoff);
+    zend_ulong cap = backoff_exp_capped(self, retry_index);
     return random_range(0, cap);
 }
 
 static zend_ulong redis_equal_jitter_backoff(struct RedisBackoff *self, unsigned int retry_index) {
-    zend_ulong pow = MIN(retry_index, 10);
-    zend_ulong backoff = self->base * (1 << pow);
-    zend_ulong temp = MIN(self->cap, backoff);
+    zend_ulong temp = backoff_exp_capped(self, retry_index);
     return temp / 2 + random_range(0, temp) / 2;
 }
 
 static zend_ulong redis_decorrelated_jitter_backoff(struct RedisBackoff *self, unsigned int retry_index) {
-    self->previous_backoff = random_range(self->base, self->previous_backoff * 3);
-    return MIN(self->cap, self->previous_backoff);
+    zend_ulong upper = (self->previous_backoff > (zend_ulong)ZEND_LONG_MAX / 3)
+        ? (zend_ulong)ZEND_LONG_MAX
+        : self->previous_backoff * 3;
+    self->previous_backoff = MIN(self->cap, random_range(self->base, upper));
+    return self->previous_backoff;
 }
 
 typedef zend_ulong (*redis_backoff_algorithm)(struct RedisBackoff *self, unsigned int retry_index);

@@ -474,10 +474,25 @@ redis_read_mbulk_header(RedisSock *redis_sock, int *nelem)
 
 #define read_mbulk_header redis_read_mbulk_header
 
+static void
+redis_sleep_usec(zend_ulong usec)
+{
+#ifdef PHP_WIN32
+    Sleep((DWORD)MIN(usec / 1000, (zend_ulong)UINT_MAX));
+#else
+    struct timespec ts;
+    zend_ulong secs = usec / 1000000UL;
+
+    ts.tv_sec = secs > (zend_ulong)INT_MAX ? (time_t)INT_MAX : (time_t)secs;
+    ts.tv_nsec = (long)((usec % 1000000UL) * 1000UL);
+    nanosleep(&ts, NULL);
+#endif
+}
+
 PHP_REDIS_API int
 redis_check_eof(RedisSock *redis_sock, zend_bool no_retry, zend_bool no_throw)
 {
-    unsigned int retry_index;
+    int retry_index;
     const char *errmsg;
 
     if (!redis_sock || !redis_sock->stream || redis_sock->status == REDIS_SOCK_STATUS_FAILED) {
@@ -517,9 +532,9 @@ redis_check_eof(RedisSock *redis_sock, zend_bool no_retry, zend_bool no_throw)
                 redis_sock_disconnect(redis_sock, 1, 0);
             }
             /* Sleep based on our backoff algorithm */
-            const zend_ulong delay = redis_backoff_compute(&redis_sock->backoff, retry_index);
+            const zend_ulong delay = redis_backoff_compute(&redis_sock->backoff, (unsigned int)retry_index);
             if (delay != 0)
-                usleep(delay);
+                redis_sleep_usec(delay);
 
             /* reconnect */
             if (redis_sock_connect(redis_sock) == 0) {
@@ -3471,6 +3486,7 @@ redis_sock_configure(RedisSock *redis_sock, HashTable *opts)
 {
     zend_string *zkey;
     zval *val;
+    zend_bool has_backoff = 0, has_retry_interval = 0;
 
     ZEND_HASH_FOREACH_STR_KEY_VAL(opts, zkey, val) {
         if (zkey == NULL) {
@@ -3485,25 +3501,41 @@ redis_sock_configure(RedisSock *redis_sock, HashTable *opts)
             if (redis_sock->host) zend_string_release(redis_sock->host);
             redis_sock->host = zval_get_string(val);
         } else if (zend_string_equals_literal_ci(zkey, "port")) {
-            if (Z_TYPE_P(val) != IS_LONG) {
+            if (Z_TYPE_P(val) != IS_LONG || Z_LVAL_P(val) < -1 || Z_LVAL_P(val) > 65535) {
                 REDIS_VALUE_EXCEPTION("Invalid port");
                 return FAILURE;
             }
-            redis_sock->port = zval_get_long(val);
+            redis_sock->port = Z_LVAL_P(val);
         } else if (zend_string_equals_literal_ci(zkey, "connectTimeout")) {
+            double timeout;
             if (Z_TYPE_P(val) != IS_LONG && Z_TYPE_P(val) != IS_DOUBLE) {
                 REDIS_VALUE_EXCEPTION("Invalid connect timeout");
                 return FAILURE;
             }
-            redis_sock->timeout = zval_get_double(val);
+            timeout = zval_get_double(val);
+            if (!zend_finite(timeout) || timeout < 0 || timeout > INT_MAX) {
+                REDIS_VALUE_EXCEPTION("Invalid connect timeout");
+                return FAILURE;
+            }
+            redis_sock->timeout = timeout;
         } else if (zend_string_equals_literal_ci(zkey, "readTimeout")) {
+            double read_timeout;
             if (Z_TYPE_P(val) != IS_LONG && Z_TYPE_P(val) != IS_DOUBLE) {
                 REDIS_VALUE_EXCEPTION("Invalid read timeout");
                 return FAILURE;
             }
-            redis_sock->read_timeout = zval_get_double(val);
+            read_timeout = zval_get_double(val);
+            if (!zend_finite(read_timeout) || read_timeout < -1 || read_timeout > INT_MAX) {
+                REDIS_VALUE_EXCEPTION("Invalid read timeout");
+                return FAILURE;
+            }
+            redis_sock->read_timeout = read_timeout;
         } else if (zend_string_equals_literal_ci(zkey, "persistent")) {
             if (Z_TYPE_P(val) == IS_STRING) {
+                if (memchr(Z_STRVAL_P(val), '\0', Z_STRLEN_P(val)) != NULL) {
+                    REDIS_VALUE_EXCEPTION("Persistent ID must not contain null bytes");
+                    return FAILURE;
+                }
                 if (redis_sock->persistent_id) zend_string_release(redis_sock->persistent_id);
                 redis_sock->persistent_id = zval_get_string(val);
                 redis_sock->persistent = 1;
@@ -3511,17 +3543,24 @@ redis_sock_configure(RedisSock *redis_sock, HashTable *opts)
                 redis_sock->persistent = zend_is_true(val);
             }
         } else if (zend_string_equals_literal_ci(zkey, "maxRetries")) {
-            if (Z_TYPE_P(val) != IS_LONG || Z_LVAL_P(val) < 0) {
+            if (Z_TYPE_P(val) != IS_LONG || Z_LVAL_P(val) < 0 || Z_LVAL_P(val) > INT_MAX) {
                 REDIS_VALUE_EXCEPTION("Max retries must be a non-negative integer");
                 return FAILURE;
             }
-            redis_sock->max_retries = zval_get_long(val);
+            redis_sock->max_retries = Z_LVAL_P(val);
         } else if (zend_string_equals_literal_ci(zkey, "retryInterval")) {
+            double interval;
             if (Z_TYPE_P(val) != IS_LONG && Z_TYPE_P(val) != IS_DOUBLE) {
                 REDIS_VALUE_EXCEPTION("Invalid retry interval");
                 return FAILURE;
             }
-            redis_sock->retry_interval = zval_get_long(val);
+            interval = zval_get_double(val);
+            if (!zend_finite(interval) || interval < 0 || interval > (double)(LONG_MAX / 1000)) {
+                REDIS_VALUE_EXCEPTION("Invalid retry interval");
+                return FAILURE;
+            }
+            redis_sock->retry_interval = (long)interval * 1000;
+            has_retry_interval = 1;
         } else if (zend_string_equals_literal_ci(zkey, "ssl")) {
             if (redis_sock_set_context_zval(redis_sock, val) != SUCCESS) {
                 REDIS_VALUE_EXCEPTION("Invalid SSL context options");
@@ -3544,10 +3583,15 @@ redis_sock_configure(RedisSock *redis_sock, HashTable *opts)
                 REDIS_VALUE_EXCEPTION("Invalid backoff options");
                 return FAILURE;
             }
+            has_backoff = 1;
         } else {
              php_error_docref(NULL, E_WARNING, "Skip unknown option '%s'", ZSTR_VAL(zkey));
         }
     } ZEND_HASH_FOREACH_END();
+
+    if (has_retry_interval && !has_backoff) {
+        redis_initialize_backoff(&redis_sock->backoff, redis_sock->retry_interval);
+    }
 
     return SUCCESS;
 }
@@ -3561,6 +3605,12 @@ redis_sock_create(RedisSockType type, const char *host, int host_len, int port,
                   const char *persistent_id, long retry_interval)
 {
     RedisSock *redis_sock;
+
+    if (retry_interval < 0) {
+        retry_interval = 0;
+    } else if (retry_interval > LONG_MAX / 1000) {
+        retry_interval = LONG_MAX / 1000;
+    }
 
     redis_sock = ecalloc(1, sizeof(RedisSock));
     redis_sock->refcount = 1;
@@ -3838,9 +3888,16 @@ static void
 redis_sock_apply_read_timeout(RedisSock *redis_sock)
 {
     struct timeval tv;
+    double rt = redis_sock->read_timeout;
 
-    tv.tv_sec  = (time_t)redis_sock->read_timeout;
-    tv.tv_usec = (int)((redis_sock->read_timeout - tv.tv_sec) * 1000000);
+    if (!zend_finite(rt) || rt < -1) {
+        rt = 0;
+    } else if (rt > INT_MAX) {
+        rt = INT_MAX;
+    }
+
+    tv.tv_sec  = (time_t)rt;
+    tv.tv_usec = (int)((rt - tv.tv_sec) * 1000000);
     if (tv.tv_sec == 0 && tv.tv_usec == 0)
         tv.tv_sec = zend_ini_long_literal("default_socket_timeout");
 
@@ -3851,6 +3908,9 @@ redis_sock_apply_read_timeout(RedisSock *redis_sock)
 PHP_REDIS_API void
 redis_sock_set_read_timeout(RedisSock *redis_sock, double read_timeout)
 {
+    if (!zend_finite(read_timeout) || read_timeout < -1 || read_timeout > INT_MAX) {
+        return;
+    }
     redis_sock->read_timeout = read_timeout;
     if (redis_sock->stream)
         redis_sock_apply_read_timeout(redis_sock);
