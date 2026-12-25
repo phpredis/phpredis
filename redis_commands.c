@@ -379,27 +379,26 @@ RedisCmd *redis_key_long_val_cmd(INTERNAL_FUNCTION_PARAMETERS,
     return redis_cmd_fmt_ex(redis_sock, kw, kw_len, "Klv", key, expire, z_val);
 }
 
-/* Generic key, long, string (unserialized) */
-RedisCmd *redis_key_long_str_cmd(INTERNAL_FUNCTION_PARAMETERS,
-                                 RedisSock *redis_sock, const char *kw, size_t kw_len)
+RedisCmd *redis_setrange_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
 {
     zend_string *key, *val;
-    zend_long lval;
-    RedisCmd *cmd;
+    zend_long offset;
 
     ZEND_PARSE_PARAMETERS_START(3, 3)
         Z_PARAM_STR(key)
-        Z_PARAM_LONG(lval)
+        Z_PARAM_LONG(offset)
         Z_PARAM_STR(val)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
-    cmd = redis_cmd_create(redis_sock, kw, kw_len);
+    /* A later GET would unpack arbitrary bytes written at this offset. */
+    if (redis_sock->serializer != REDIS_SERIALIZER_NONE ||
+        redis_sock->compression != REDIS_COMPRESSION_NONE)
+    {
+        php_error_docref(NULL, E_WARNING, "SETRANGE requires serialization and compression to be disabled");
+        return NULL;
+    }
 
-    redis_cmd_cat_key_zstr(cmd, key);
-    redis_cmd_cat_long(cmd, lval);
-    redis_cmd_cat_zstr(cmd, val);
-
-    return cmd;
+    return redis_cmd_fmt(redis_sock, "SETRANGE", "KlS", key, offset, val);
 }
 
 /* Generic command construction when we just take a key and value */
@@ -2029,8 +2028,10 @@ RedisCmd *redis_script_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock) 
 RedisCmd *
 redis_blocking_pop_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, const char *kw, size_t kw_len)
 {
-    return gen_varkey_cmd(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock, kw,
-        kw_len, 1);
+    RedisCmd *cmd = gen_varkey_cmd(INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock, kw, kw_len, 1);
+    if (cmd)
+        redis_cmd_set_ctx_mode(cmd, REDIS_CTX_BLOCKING_POP);
+    return cmd;
 }
 
 /*

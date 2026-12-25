@@ -464,6 +464,8 @@ None.
 -----
 _**Description**_: Set client option.
 
+Serialization and compression apply to stored values. For example, `blPop()` unpacks the list element and leaves the key unchanged. `hRandField()` returns field names unchanged and unpacks the associated values when you request `WITHVALUES`.
+
 ###### *Parameters*
 *parameter name*
 *parameter value*
@@ -1430,7 +1432,7 @@ $redis->get('key'); /* 'value1value2' */
 
 #### getRange
 -----
-_**Description**_: Return a substring of a larger string
+_**Description**_: Return a substring of the stored bytes. PhpRedis returns the bytes unchanged, even when serialization or compression is enabled.
 
 ###### *Parameters*
 *key*
@@ -1451,13 +1453,15 @@ $redis->getRange('key', -5, -1); /* 'value' */
 -----
 _**Description**_: Changes a substring of a larger string.
 
+Disable both serialization and compression to use `setRange()`. Otherwise PhpRedis raises a warning and returns `false` without modifying the key. Keep keys written with byte operations separate from keys read with automatic unpacking.
+
 ###### *Parameters*
 *key*
 *offset*
 *value*
 
 ###### *Return value*
-*STRING*: the length of the string after it was modified.
+*INTEGER*: the length of the string after it was modified, or `false` on failure.
 
 ###### *Example*
 ~~~php
@@ -4256,6 +4260,8 @@ $obj_redis->xTrim('mystream', 100, true);
 ~~~
 
 ### Pub/sub
+
+`publish()` and `sPublish()` send messages as raw strings. Subscription callbacks receive channel names, patterns, and messages unchanged, regardless of the serializer and compression settings. If a publisher deliberately packs messages, call `_unpack()` only on messages from trusted sources.
 
 * [subscribe](#subscribe) - Subscribe to channels
 * [unsubscribe](#unsubscribe) - Stop listening to channels

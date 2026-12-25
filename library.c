@@ -792,7 +792,8 @@ redis_sock_read_multibulk_reply_zval(RedisSock *redis_sock, zval *z_tab)
         return NULL;
     }
     redis_array_init_reply(z_tab, numElems);
-    if (redis_mbulk_reply_loop(redis_sock, z_tab, numElems, UNSERIALIZE_ALL) != SUCCESS) {
+    /* Subscription frames and XAUTOCLAIM's deleted IDs contain only raw data. */
+    if (redis_mbulk_reply_loop(redis_sock, z_tab, numElems, UNSERIALIZE_NONE) != SUCCESS) {
         zval_ptr_dtor_nogc(z_tab);
         ZVAL_NULL(z_tab);
         return NULL;
@@ -1406,14 +1407,14 @@ redis_hrandfield_response(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
 {
     switch (ctx.mode) {
         case REDIS_CTX_STRING:
-            return redis_string_response(INTERNAL_FUNCTION_PARAM_PASSTHRU,
-                                         redis_sock, z_tab, redis_empty_ctx);
+            return redis_ping_response(INTERNAL_FUNCTION_PARAM_PASSTHRU,
+                                       redis_sock, z_tab, redis_empty_ctx);
         case REDIS_CTX_COUNT:
             return redis_mbulk_reply_raw(INTERNAL_FUNCTION_PARAM_PASSTHRU,
                                          redis_sock, z_tab, redis_empty_ctx);
         case REDIS_CTX_WITHVALUES:
-            return redis_mbulk_reply_zipped_raw(INTERNAL_FUNCTION_PARAM_PASSTHRU,
-                                                redis_sock, z_tab, redis_empty_ctx);
+            return redis_mbulk_reply_zipped_vals(INTERNAL_FUNCTION_PARAM_PASSTHRU,
+                                                 redis_sock, z_tab, redis_empty_ctx);
         default:
             ZEND_UNREACHABLE();
     }
@@ -2958,14 +2959,14 @@ redis_mbulk_reply_zipped_raw(INTERNAL_FUNCTION_PARAMETERS,
                                     z_tab, UNSERIALIZE_NONE, SCORE_DECODE_NONE);
 }
 
-/* Zipped key => value reply unserializing keys and decoding the score as an integer (PUBSUB) */
+/* PUBSUB [SHARD]NUMSUB returns raw channel names and integer counts. */
 PHP_REDIS_API int
 redis_mbulk_reply_zipped_keys_int(INTERNAL_FUNCTION_PARAMETERS,
                                   RedisSock *redis_sock, zval *z_tab,
                                   RedisCmdCtx ctx)
 {
     return redis_mbulk_reply_zipped(INTERNAL_FUNCTION_PARAM_PASSTHRU,
-                                    redis_sock, z_tab, UNSERIALIZE_KEYS,
+                                    redis_sock, z_tab, UNSERIALIZE_NONE,
                                     SCORE_DECODE_INT);
 }
 
@@ -3830,7 +3831,9 @@ PHP_REDIS_API int redis_sock_read_multibulk_reply(INTERNAL_FUNCTION_PARAMETERS,
         ZVAL_EMPTY_ARRAY(&z_multi_result);
     } else {
         redis_array_init_reply(&z_multi_result, numElems);
-        redis_mbulk_reply_loop(redis_sock, &z_multi_result, numElems, UNSERIALIZE_ALL);
+        /* Blocking pops return [key, value] or [key, member, score]. */
+        redis_mbulk_reply_loop(redis_sock, &z_multi_result, numElems,
+                               ctx.mode == REDIS_CTX_BLOCKING_POP ? UNSERIALIZE_VALS : UNSERIALIZE_ALL);
     }
 
     REDIS_RETURN_ZVAL(redis_sock, z_tab, z_multi_result);
