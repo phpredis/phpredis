@@ -247,6 +247,7 @@ class Redis_Test extends TestSuite {
 
         $redis->setOption(Redis::OPT_PREFIX, $prefix);
         $redis->setOption(Redis::OPT_READ_TIMEOUT, 1);
+        $payload = $redis->_pack('payload');
         $pipes = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
         $this->assertTrue(is_array($pipes));
         $pid = pcntl_fork();
@@ -268,7 +269,7 @@ class Redis_Test extends TestSuite {
                 $deadline = microtime(true) + 5;
                 do {
                     foreach ($channels as $channel)
-                        $publisher->rawCommand($publish, $prefix . rtrim($channel, '*'), 'payload');
+                        $publisher->rawCommand($publish, $prefix . rtrim($channel, '*'), $payload);
                     usleep(10000);
                     fread($pipes[1], 1);
                 } while (!feof($pipes[1]) && microtime(true) < $deadline);
@@ -303,10 +304,22 @@ class Redis_Test extends TestSuite {
         $this->assertEquals(0, pcntl_wexitstatus($status));
         $expected = [];
         foreach ($channels as $channel)
-            $expected[$prefix . rtrim($channel, '*')] = 'payload';
+            $expected[$prefix . rtrim($channel, '*')] = $payload;
         ksort($expected);
         ksort($received);
         $this->assertEquals($expected, $received);
+    }
+
+    public function testRawSubscription() {
+        $clusterClass = $this->getRedisClusterClass();
+        [$host, $port] = $this->redis instanceof $clusterClass
+            ? $this->redis->_masters()[0] : [$this->getHost(), $this->getPort()];
+        $redis = $this->newInstance();
+        $redis->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_PHP);
+        // SUBSCRIBE picks a random node. Exercise sockets that have already decoded values.
+        if ($redis instanceof $clusterClass)
+            $redis->mGet(array_map(fn($i) => "subscription:$i", range(0, 15)));
+        $this->checkSubscription($redis, 'subscribe', [serialize('channel')], '', $host, $port);
     }
 
     public function testShardSubscribe() {
@@ -340,7 +353,8 @@ class Redis_Test extends TestSuite {
 
         // PUBSUB NUMSUB
 
-        $c1 = uniqid();
+        $this->redis->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_PHP);
+        $c1 = serialize(uniqid());
         $c2 = uniqid();
 
         $result = $this->redis->pubsub('numsub', [$c1, $c2]);
@@ -4493,6 +4507,46 @@ class Redis_Test extends TestSuite {
         /* We can return false if the key doesn't exist */
         $this->assertIsInt($this->redis->del('notahash'));
         $this->assertFalse($this->redis->hRandField('notahash'));
+    }
+
+    public function testRawReplies() {
+        $clusterClass = $this->getRedisClusterClass();
+        $redis = $this->redis;
+        $value = "value\0with binary data";
+        foreach ($this->getSerializers() as $serializer) {
+            $redis->setOption(Redis::OPT_SERIALIZER, $serializer);
+            foreach ($this->getCompressors() as $compression) {
+                $redis->setOption(Redis::OPT_COMPRESSION, $compression);
+                if ($serializer === Redis::SERIALIZER_NONE && $compression === Redis::COMPRESSION_NONE)
+                    continue;
+
+                $raw = $redis->_pack($value);
+                $echoArgs = $redis instanceof $clusterClass ? ['key', $raw] : [$raw];
+                $this->assertEquals($raw, $redis->echo(...$echoArgs));
+                $redis->set('key', $value);
+                $this->assertEquals($raw, $redis->getRange('key', 0, -1));
+                $this->assertFalse(@$redis->setRange('key', 0, 'other'));
+                $this->assertEquals($value, $redis->get('key'));
+
+                $redis->del($raw);
+                $redis->rPush($raw, $value, $value);
+                $this->assertEquals([$raw, $value], $redis->blPop([$raw], 1));
+                $this->assertEquals([$raw, $value], $redis->brPop([$raw], 1));
+                if ($this->minVersionCheck('5.0.0')) {
+                    foreach (['bzPopMin', 'bzPopMax'] as $pop) {
+                        $redis->zAdd($raw, 3, $value);
+                        $this->assertEquals([$raw, $value, '3'], $redis->$pop([$raw], 1));
+                    }
+                }
+                if ($this->minVersionCheck('6.2.0')) {
+                    $redis->del('hash');
+                    $redis->hSet('hash', $raw, $value);
+                    $this->assertEquals($raw, $redis->hRandField('hash'));
+                    $this->assertEquals([$raw], $redis->hRandField('hash', ['count' => 1]));
+                    $this->assertEquals([$raw => $value], $redis->hRandField('hash', ['withvalues' => true]));
+                }
+            }
+        }
     }
 
     public function testSetRange() {

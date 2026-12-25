@@ -1897,23 +1897,19 @@ PHP_REDIS_API short cluster_send_command(redisCluster *c, short slot, const char
 PHP_REDIS_API void cluster_bulk_raw_resp(INTERNAL_FUNCTION_PARAMETERS,
                                   redisCluster *c, RedisCmdCtx ctx)
 {
-    char *resp;
+    zend_string *resp;
 
-    // Make sure we can read the response
-    if (c->reply_type != TYPE_BULK ||
-       (resp = redis_sock_read_bulk_reply(c->cmd_sock, c->reply_len)) == NULL)
+    if (c->reply_type != TYPE_BULK || c->reply_len == -1 ||
+        (resp = redis_sock_read_bulk_zstr(c->cmd_sock, c->reply_len)) == NULL)
     {
-        if (c->flags->mode != MULTI) {
-            RETURN_FALSE;
-        } else {
-            add_next_index_bool(&c->multi_resp, 0);
-            return;
-        }
+        CLUSTER_RETURN_FALSE(c);
     }
 
-    // Return our response raw
-    CLUSTER_RETURN_STRING(c, resp, c->reply_len);
-    efree(resp);
+    if (cluster_is_atomic(c)) {
+        RETVAL_STR(resp);
+    } else {
+        add_next_index_str(&c->multi_resp, resp);
+    }
 }
 
 static int cluster_bulk_resp_to_zval(redisCluster *c, zval *zdst) {
@@ -2006,14 +2002,14 @@ cluster_hrandfield_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
 {
     switch (ctx.mode) {
         case REDIS_CTX_STRING:
-            cluster_bulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
+            cluster_bulk_raw_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
             break;
         case REDIS_CTX_COUNT:
             cluster_mbulk_raw_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
                                    redis_empty_ctx);
             break;
         case REDIS_CTX_WITHVALUES:
-            cluster_mbulk_zipdbl_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
+            cluster_mbulk_zipstr_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
                                       redis_empty_ctx);
             break;
         default:
@@ -2297,7 +2293,7 @@ PHP_REDIS_API void cluster_sub_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *
         int tab_idx = 1, is_pmsg;
 
         // Get the next subscribe response
-        if (!cluster_zval_mbulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, 1, mbulk_resp_loop, &z_tab) ||
+        if (!cluster_zval_mbulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, 1, mbulk_resp_loop_raw, &z_tab) ||
             (z_type = zend_hash_index_find(Z_ARRVAL(z_tab), 0)) == NULL ||
             Z_TYPE_P(z_type) != IS_STRING
         ) {
@@ -3193,13 +3189,12 @@ cluster_mbulk_raw_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                            1, mbulk_resp_loop_raw, redis_empty_ctx);
 }
 
-/* Unserialize all the things */
 PHP_REDIS_API void
 cluster_mbulk_resp(INTERNAL_FUNCTION_PARAMETERS, redisCluster *c,
                    RedisCmdCtx ctx)
 {
     cluster_gen_mbulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c,
-                           1, mbulk_resp_loop, redis_empty_ctx);
+                           1, mbulk_resp_loop, ctx);
 }
 
 /* For handling responses where we get key, value, key, value that
@@ -3267,15 +3262,14 @@ static int mbulk_resp_loop_dbl(RedisSock *redis_sock, zval *z_result,
 static int mbulk_resp_loop_raw(RedisSock *redis_sock, zval *z_result,
                                long long count, RedisCmdCtx ctx)
 {
-    char *line;
+    zend_string *line;
     int line_len;
 
     // Iterate over the number we have
     while (count--) {
-        line = redis_sock_read(redis_sock, &line_len);
+        line = redis_sock_read_zstr(redis_sock, &line_len, NULL);
         if (line != NULL) {
-            add_next_index_stringl(z_result, line, line_len);
-            efree(line);
+            add_next_index_str(z_result, line);
         } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
         } else {
@@ -3288,7 +3282,7 @@ static int mbulk_resp_loop_raw(RedisSock *redis_sock, zval *z_result,
     return SUCCESS;
 }
 
-/* MULTI BULK response where we unserialize everything */
+/* Blocking pops only pack the value or member at index 1. */
 static int mbulk_resp_loop(RedisSock *redis_sock, zval *z_result,
                            long long count, RedisCmdCtx ctx)
 {
@@ -3296,13 +3290,17 @@ static int mbulk_resp_loop(RedisSock *redis_sock, zval *z_result,
     int line_len;
 
     /* Iterate over the lines we have to process */
-    while (count--) {
+    for (long long i = 0; i < count; i++) {
         /* Read our line */
         line = redis_sock_read_zstr(redis_sock, &line_len, NULL);
 
         if (line != NULL) {
             zval z_unpacked;
-            redis_unpack_zstr(redis_sock, line, &z_unpacked);
+            if (ctx.mode == REDIS_CTX_BLOCKING_POP && i != 1) {
+                ZVAL_STR(&z_unpacked, line);
+            } else {
+                redis_unpack_zstr(redis_sock, line, &z_unpacked);
+            }
             add_next_index_zval(z_result, &z_unpacked);
         } else if (redis_sock_read_failed(redis_sock)) {
             return FAILURE;
@@ -3320,7 +3318,7 @@ static int mbulk_resp_loop_zipstr(RedisSock *redis_sock, zval *z_result,
 {
     char *line, *key = NULL;
     long long idx = 0;
-    int line_len;
+    int line_len, key_len = 0;
 
     // Our count will need to be divisible by 2
     if (count % 2 != 0) {
@@ -3339,12 +3337,13 @@ static int mbulk_resp_loop_zipstr(RedisSock *redis_sock, zval *z_result,
         if (idx++ % 2 == 0) {
             // Save our key and length
             key = line;
+            key_len = line_len;
         } else {
             /* Attempt unpacking */
             zval z_unpacked;
             redis_unpack(redis_sock, line, line_len, &z_unpacked);
             ZEND_ASSERT(key != NULL);
-            add_assoc_zval(z_result, key, &z_unpacked);
+            add_assoc_zval_ex(z_result, key, key_len, &z_unpacked);
 
             efree(line);
             efree(key);

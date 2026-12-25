@@ -338,6 +338,7 @@ typedef enum RedisCtxMode {
     REDIS_CTX_DECODE_JSON,
     REDIS_CTX_HELLO_SERVER,
     REDIS_CTX_HELLO_VERSION,
+    REDIS_CTX_BLOCKING_POP,
 } RedisCtxMode;
 
 typedef void (RedisCmdCtxDtor)(void *ptr);

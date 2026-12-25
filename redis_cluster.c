@@ -1650,7 +1650,7 @@ PHP_METHOD(RedisCluster, lget) {
 
 /* {{{ proto string RedisCluster::getrange(string key, long start, long end) */ PHP_METHOD(RedisCluster, getrange) {
     CLUSTER_PROCESS_KW_CMD("GETRANGE", redis_key_long_long_cmd,
-        cluster_bulk_resp, 1);
+        cluster_bulk_raw_resp, 1);
 }
 /* }}} */
 
@@ -1747,8 +1747,7 @@ PHP_METHOD(RedisCluster, restore) {
 
 /* {{{ proto long RedisCluster::setrange(string key, long offset, string val) */
 PHP_METHOD(RedisCluster, setrange) {
-    CLUSTER_PROCESS_KW_CMD("SETRANGE", redis_key_long_str_cmd,
-        cluster_long_resp, 0);
+    CLUSTER_PROCESS_CMD(setrange, cluster_long_resp, 0);
 }
 /* }}} */
 
@@ -3480,9 +3479,9 @@ PHP_METHOD(RedisCluster, echo) {
 
     /* Process bulk response */
     if (cluster_is_atomic(c)) {
-        cluster_bulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
+        cluster_bulk_raw_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
     } else {
-        cluster_enqueue_response(c, slot, cluster_bulk_resp, redis_empty_ctx);
+        cluster_enqueue_response(c, slot, cluster_bulk_raw_resp, redis_empty_ctx);
     }
 
     redis_cmd_free(cmd);
