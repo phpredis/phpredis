@@ -6115,6 +6115,35 @@ RedisCmd *redis_command_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
     return cmd;
 }
 
+RedisCmd *redis_commandlog_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
+{
+    zend_string *op, *type;
+    zend_long count = 10;
+    zend_bool get;
+    RedisCmd *cmd;
+
+    ZEND_PARSE_PARAMETERS_START(2, 3)
+        Z_PARAM_STR(op)
+        Z_PARAM_STR(type)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_LONG(count)
+    ZEND_PARSE_PARAMETERS_END_EX(return NULL);
+
+    get = zend_string_equals_literal_ci(op, "GET");
+    if (!get && !zend_string_equals_literal_ci(op, "LEN") && !zend_string_equals_literal_ci(op, "RESET")) {
+        php_error_docref(NULL, E_WARNING, "Unknown COMMANDLOG operation '%s'", ZSTR_VAL(op));
+        return NULL;
+    }
+
+    cmd = redis_cmd_create_literal(redis_sock, "COMMANDLOG");
+    redis_cmd_cat_zstr(cmd, op);
+    if (get)
+        redis_cmd_cat_long(cmd, count);
+    redis_cmd_cat_zstr(cmd, type);
+
+    return cmd;
+}
+
 RedisCmd *
 redis_copy_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
 {

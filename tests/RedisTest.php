@@ -3234,6 +3234,29 @@ class Redis_Test extends TestSuite {
 
     }
 
+    public function testCommandlog() {
+        if ( ! ($this->redis instanceof Redis) || ! $this->minValkeyVersionCheck('8.1.0'))
+            $this->markTestSkipped();
+
+        $threshold = 'commandlog-request-larger-than';
+        $original = $this->redis->config('GET', $threshold)[$threshold];
+        try {
+            $this->assertTrue($this->redis->config('SET', $threshold, 512));
+            $this->redis->set('commandlog:first', str_repeat('a', 1024));
+            $this->redis->set('commandlog:second', str_repeat('b', 1024));
+
+            $this->assertGTE(2, $this->redis->commandlog('len', 'large-request'));
+            $entries = $this->redis->commandlog('get', 'large-request', 1);
+            $this->assertIsArray($entries, 1);
+            $this->assertEquals('commandlog:second', $entries[0][3][1]);
+            $this->assertTrue($this->redis->commandlog('reset', 'large-request'));
+            $this->assertEquals([], $this->redis->commandlog('get', 'large-request'));
+            $this->assertFalse(@$this->redis->commandlog('invalid', 'slow'));
+        } finally {
+            $this->redis->config('SET', $threshold, $original);
+        }
+    }
+
     public function testSlowlog() {
         // We don't really know what's going to be in the slowlog, but make sure
         // the command returns proper types when called in various ways
