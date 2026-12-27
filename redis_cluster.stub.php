@@ -1036,6 +1036,48 @@ class RedisCluster {
      */
     public function saddarray(string $key, array $values): RedisCluster|bool|int;
 
+    /** @see \Redis::saddex() */
+    public function saddex(string $key, array $members, ?array $options = null): RedisCluster|int|false;
+
+    /** @see \Redis::sexpire() */
+    public function sexpire(string $key, int $ttl, array $members, ?string $mode = null): RedisCluster|array|false;
+
+    /** @see \Redis::spexpire() */
+    public function spexpire(string $key, int $ttl, array $members, ?string $mode = null): RedisCluster|array|false;
+
+    /** @see \Redis::sexpireat() */
+    public function sexpireat(string $key, int $time, array $members, ?string $mode = null): RedisCluster|array|false;
+
+    /** @see \Redis::spexpireat() */
+    public function spexpireat(string $key, int $mstime, array $members, ?string $mode = null): RedisCluster|array|false;
+
+    /**
+     * @see \Redis::sttl()
+     * @redis-readonly
+     */
+    public function sttl(string $key, array $members): RedisCluster|array|false;
+
+    /**
+     * @see \Redis::spttl()
+     * @redis-readonly
+     */
+    public function spttl(string $key, array $members): RedisCluster|array|false;
+
+    /**
+     * @see \Redis::sexpiretime()
+     * @redis-readonly
+     */
+    public function sexpiretime(string $key, array $members): RedisCluster|array|false;
+
+    /**
+     * @see \Redis::spexpiretime()
+     * @redis-readonly
+     */
+    public function spexpiretime(string $key, array $members): RedisCluster|array|false;
+
+    /** @see \Redis::spersist() */
+    public function spersist(string $key, array $members): RedisCluster|array|false;
+
     /**
      * @see \Redis::save()
      */

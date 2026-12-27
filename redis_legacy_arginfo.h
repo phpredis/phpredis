@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: ce7d0ef46711220fb8fe30a476e63ca44997a632 */
+ * Stub hash: c39b46291947eed2f4d07ca12100d5373dd27a93 */
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Redis___construct, 0, 0, 0)
 	ZEND_ARG_INFO(0, options)
@@ -756,6 +756,48 @@ ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Redis_sAddArray, 0, 0, 2)
 	ZEND_ARG_INFO(0, values)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Redis_saddex, 0, 0, 2)
+	ZEND_ARG_INFO(0, key)
+	ZEND_ARG_INFO(0, members)
+	ZEND_ARG_INFO(0, options)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Redis_sexpire, 0, 0, 3)
+	ZEND_ARG_INFO(0, key)
+	ZEND_ARG_INFO(0, ttl)
+	ZEND_ARG_INFO(0, members)
+	ZEND_ARG_INFO(0, mode)
+ZEND_END_ARG_INFO()
+
+#define arginfo_class_Redis_spexpire arginfo_class_Redis_sexpire
+
+ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Redis_sexpireat, 0, 0, 3)
+	ZEND_ARG_INFO(0, key)
+	ZEND_ARG_INFO(0, time)
+	ZEND_ARG_INFO(0, members)
+	ZEND_ARG_INFO(0, mode)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Redis_spexpireat, 0, 0, 3)
+	ZEND_ARG_INFO(0, key)
+	ZEND_ARG_INFO(0, mstime)
+	ZEND_ARG_INFO(0, members)
+	ZEND_ARG_INFO(0, mode)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Redis_sttl, 0, 0, 2)
+	ZEND_ARG_INFO(0, key)
+	ZEND_ARG_INFO(0, members)
+ZEND_END_ARG_INFO()
+
+#define arginfo_class_Redis_spttl arginfo_class_Redis_sttl
+
+#define arginfo_class_Redis_sexpiretime arginfo_class_Redis_sttl
+
+#define arginfo_class_Redis_spexpiretime arginfo_class_Redis_sttl
+
+#define arginfo_class_Redis_spersist arginfo_class_Redis_sttl
+
 #define arginfo_class_Redis_sDiff arginfo_class_Redis_del
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_class_Redis_sDiffStore, 0, 0, 2)
@@ -1405,6 +1447,16 @@ ZEND_METHOD(Redis, role);
 ZEND_METHOD(Redis, rpoplpush);
 ZEND_METHOD(Redis, sAdd);
 ZEND_METHOD(Redis, sAddArray);
+ZEND_METHOD(Redis, saddex);
+ZEND_METHOD(Redis, sexpire);
+ZEND_METHOD(Redis, spexpire);
+ZEND_METHOD(Redis, sexpireat);
+ZEND_METHOD(Redis, spexpireat);
+ZEND_METHOD(Redis, sttl);
+ZEND_METHOD(Redis, spttl);
+ZEND_METHOD(Redis, sexpiretime);
+ZEND_METHOD(Redis, spexpiretime);
+ZEND_METHOD(Redis, spersist);
 ZEND_METHOD(Redis, sDiff);
 ZEND_METHOD(Redis, sDiffStore);
 ZEND_METHOD(Redis, sInter);
@@ -1727,6 +1779,16 @@ static const zend_function_entry class_Redis_methods[] = {
 	ZEND_ME(Redis, rpoplpush, arginfo_class_Redis_rpoplpush, ZEND_ACC_PUBLIC)
 	ZEND_ME(Redis, sAdd, arginfo_class_Redis_sAdd, ZEND_ACC_PUBLIC)
 	ZEND_ME(Redis, sAddArray, arginfo_class_Redis_sAddArray, ZEND_ACC_PUBLIC)
+	ZEND_ME(Redis, saddex, arginfo_class_Redis_saddex, ZEND_ACC_PUBLIC)
+	ZEND_ME(Redis, sexpire, arginfo_class_Redis_sexpire, ZEND_ACC_PUBLIC)
+	ZEND_ME(Redis, spexpire, arginfo_class_Redis_spexpire, ZEND_ACC_PUBLIC)
+	ZEND_ME(Redis, sexpireat, arginfo_class_Redis_sexpireat, ZEND_ACC_PUBLIC)
+	ZEND_ME(Redis, spexpireat, arginfo_class_Redis_spexpireat, ZEND_ACC_PUBLIC)
+	ZEND_ME(Redis, sttl, arginfo_class_Redis_sttl, ZEND_ACC_PUBLIC)
+	ZEND_ME(Redis, spttl, arginfo_class_Redis_spttl, ZEND_ACC_PUBLIC)
+	ZEND_ME(Redis, sexpiretime, arginfo_class_Redis_sexpiretime, ZEND_ACC_PUBLIC)
+	ZEND_ME(Redis, spexpiretime, arginfo_class_Redis_spexpiretime, ZEND_ACC_PUBLIC)
+	ZEND_ME(Redis, spersist, arginfo_class_Redis_spersist, ZEND_ACC_PUBLIC)
 	ZEND_ME(Redis, sDiff, arginfo_class_Redis_sDiff, ZEND_ACC_PUBLIC)
 	ZEND_ME(Redis, sDiffStore, arginfo_class_Redis_sDiffStore, ZEND_ACC_PUBLIC)
 	ZEND_ME(Redis, sInter, arginfo_class_Redis_sInter, ZEND_ACC_PUBLIC)

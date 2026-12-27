@@ -43,13 +43,20 @@ foreach ([
 }
 
 $readonly = redisReadonlyCommands(file_get_contents(__DIR__ . '/../../redis_cluster.stub.php'));
-foreach (['GET', 'HGET', 'MGET', 'SORT_RO', 'EVAL_RO', 'FCALL_RO', 'GEORADIUS_RO'] as $command)
+$expected_reads = [
+    'GET', 'HGET', 'MGET', 'SORT_RO', 'EVAL_RO', 'FCALL_RO', 'GEORADIUS_RO',
+    'STTL', 'SPTTL', 'SEXPIRETIME', 'SPEXPIRETIME',
+];
+$expected_writes = [
+    'SET', 'GETDEL', 'GETEX', 'SORT', 'EVAL', 'FCALL', 'GEORADIUS', 'XREADGROUP', 'ACL',
+    'SADDEX', 'SEXPIRE', 'SPEXPIRE', 'SEXPIREAT', 'SPEXPIREAT', 'SPERSIST',
+];
+foreach ($expected_reads as $command)
     check(in_array($command, $readonly, true), "$command should be readonly");
-foreach (['SET', 'GETDEL', 'GETEX', 'SORT', 'EVAL', 'FCALL', 'GEORADIUS', 'XREADGROUP', 'ACL'] as $command)
+foreach ($expected_writes as $command)
     check(!in_array($command, $readonly, true), "$command must not be readonly");
 /* Writes the C test uses as near-miss negatives for the exact lookup. */
-$commands = array_fill_keys($readonly, true) +
-            array_fill_keys(['SET', 'GETDEL', 'GETEX', 'SORT', 'EVAL', 'FCALL', 'GEORADIUS', 'XREADGROUP', 'ACL'], false);
+$commands = array_fill_keys($readonly, true) + array_fill_keys($expected_writes, false);
 
 /* Test the generated C against exact membership, including arbitrary binary input. */
 $c = '#include "' . realpath(__DIR__ . '/../../redis_readonly_commands.h') . '"' . "\n";
