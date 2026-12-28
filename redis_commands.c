@@ -5999,12 +5999,20 @@ redis_client_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock)
         }
         mode = REDIS_CTX_BOOL;
     } else if (zend_string_equals_literal_ci(op, "REPLY")) {
+        /* The server answers neither OFF nor SKIP, nor the commands they
+         * cover, and every command here waits for its reply */
+        if (argc > 0 && Z_TYPE(z_args[0]) == IS_STRING && (
+            zend_string_equals_literal_ci(Z_STR(z_args[0]), "off") ||
+            zend_string_equals_literal_ci(Z_STR(z_args[0]), "skip")
+        )) {
+            php_error_docref(NULL, E_WARNING,
+                "CLIENT REPLY %s is not supported, a reply is read for every command",
+                ZSTR_VAL(Z_STR(z_args[0])));
+            return NULL;
+        }
         if (argc > 0 && (
-            Z_TYPE(z_args[0]) != IS_STRING || (
-                !zend_string_equals_literal_ci(Z_STR(z_args[0]), "on") &&
-                !zend_string_equals_literal_ci(Z_STR(z_args[0]), "off") &&
-                !zend_string_equals_literal_ci(Z_STR(z_args[0]), "skip")
-            )
+            Z_TYPE(z_args[0]) != IS_STRING ||
+            !zend_string_equals_literal_ci(Z_STR(z_args[0]), "on")
         )) {
             return NULL;
         }
