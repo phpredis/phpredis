@@ -65,6 +65,8 @@ class Redis_Cluster_Test extends Redis_Test {
     public function testMultipleConnect() { $this->markTestSkipped(); }
     public function testDoublePipeNoOp() { $this->markTestSkipped(); }
     public function testSwapDB() { $this->markTestSkipped(); }
+    /* Tests the Redis subscribe loop with its own Redis object */
+    public function testSubscribeCallbackReadsPastMessages() { $this->markTestSkipped(); }
     public function testConnectException() { $this->markTestSkipped(); }
     public function testLastErrorAfterFailedConnect() { $this->markTestSkipped(); }
     public function testTlsConnect() { $this->markTestSkipped(); }
