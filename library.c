@@ -4216,8 +4216,6 @@ redis_mbulk_reply_assoc(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     HashTable *htctx = ctx.ptr;
     int numElems;
     zval *zfield;
-    char *rresp;
-    int len;
 
     ZEND_ASSERT(htctx != NULL);
 
@@ -4233,15 +4231,7 @@ redis_mbulk_reply_assoc(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock,
     GC_ADDREF(htctx);
 
     ZEND_HASH_FOREACH_VAL(htctx, zfield) {
-        rresp = redis_sock_read(redis_sock, &len);
-
-        if (rresp != NULL) {
-            redis_unpack(redis_sock, rresp, len, &zunpacked);
-            efree(rresp);
-        } else {
-            ZVAL_FALSE(&zunpacked);
-        }
-
+        redis_bulk_resp_to_zval(redis_sock, &zunpacked, NULL);
         ZVAL_COPY_VALUE(zfield, &zunpacked);
     } ZEND_HASH_FOREACH_END();
 
