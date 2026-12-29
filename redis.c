@@ -1459,6 +1459,8 @@ PHP_METHOD(Redis, exec)
                     redis_sock->pipeline_cmd.len) < 0) {
                 ZVAL_FALSE(&z_ret);
             } else {
+                /* Release the sent commands before allocating the replies. */
+                smart_string_free(&redis_sock->pipeline_cmd);
                 array_init(&z_ret);
                 if (redis_sock_read_multibulk_multi_reply_loop(
                     INTERNAL_FUNCTION_PARAM_PASSTHRU, redis_sock, &z_ret) != SUCCESS) {
