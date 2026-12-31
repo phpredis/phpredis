@@ -1764,6 +1764,51 @@ class Redis_Cluster_Test extends Redis_Test {
         }
     }
 
+    public function testMultiExecDisconnectsUnreadMasters() {
+        if ($this->getRedisClusterClass() !== RedisCluster::class)
+            $this->markTestSkipped('Exercises PhpRedis multi-master EXEC failure handling');
+        if (!function_exists('proc_open'))
+            $this->markTestSkipped('Requires proc_open for the simulated cluster');
+
+        foreach (['refused', 'stalled'] as $mode) {
+            $cmd = SessionHelpers\PhpSpawner::cmd('clusterMultiExecFailure.php') .
+                   escapeshellarg($mode);
+            $process = proc_open($cmd,
+                [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+            $this->assertTrue(is_resource($process));
+            stream_set_timeout($pipes[1], 10);
+            $client = null;
+            try {
+                $seed = fgets($pipes[1]);
+                $this->assertTrue(is_string($seed));
+                $client = new RedisCluster(null, [trim($seed)], 1, .1);
+                $client->multi();
+                if ($mode === 'refused') {
+                    $client->get('foo');
+                    $client->get('bar');
+                    $this->assertThrowsMatch($client, function ($client) {
+                        $client->exec();
+                    }, '/EXEC/');
+                } else {
+                    $client->get('bar');
+                    $client->get('foo');
+                    $this->assertFalse($client->exec());
+                }
+                $this->assertEquals('fresh', $client->get('foo'));
+                $this->assertEquals('fresh', $client->get('bar'));
+            } finally {
+                unset($client);
+                fclose($pipes[0]);
+                proc_terminate($process);
+                fclose($pipes[1]);
+                $stderr = stream_get_contents($pipes[2]);
+                fclose($pipes[2]);
+                proc_close($process);
+                $this->assertEquals('', $stderr);
+            }
+        }
+    }
+
     /* Test automatic load distributor */
     public function testFailOver() {
         $value_ref = [];
