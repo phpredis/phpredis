@@ -1137,7 +1137,11 @@ ra_generic_scan_cmd(INTERNAL_FUNCTION_PARAMETERS, const char *kw, int kw_len)
 
     ZVAL_STR(&z_args[0], key);
     ZVAL_NEW_REF(&z_args[1], z_cursor);
-    if (pattern) ZVAL_STR(&z_args[2], pattern);
+    if (pattern) {
+        ZVAL_STR(&z_args[2], pattern);
+    } else {
+        ZVAL_NULL(&z_args[2]);
+    }
     ZVAL_LONG(&z_args[3], count);
 
     ZVAL_STRINGL(&z_fun, kw, kw_len);
@@ -1186,7 +1190,11 @@ PHP_METHOD(RedisArray, scan)
     }
 
     ZVAL_NEW_REF(&z_args[0], z_iter);
-    if (pattern) ZVAL_STR(&z_args[1], pattern);
+    if (pattern) {
+        ZVAL_STR(&z_args[1], pattern);
+    } else {
+        ZVAL_NULL(&z_args[1]);
+    }
     ZVAL_LONG(&z_args[2], count);
 
     ZVAL_STRING(&z_fun, "SCAN");
