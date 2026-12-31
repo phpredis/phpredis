@@ -439,11 +439,7 @@ PHP_REDIS_API int cluster_send_exec(redisCluster *c, short slot) {
 }
 
 PHP_REDIS_API int cluster_send_discard(redisCluster *c, short slot) {
-    if (cluster_send_direct(cluster_slot_master_sock(c,slot), ZEND_STRL(RESP_DISCARD_CMD), TYPE_LINE))
-    {
-        return 0;
-    }
-    return -1;
+    return cluster_send_direct(cluster_slot_master_sock(c, slot), ZEND_STRL(RESP_DISCARD_CMD), TYPE_LINE);
 }
 
 /* Group owned WATCH keys by hash slot. */
@@ -1690,11 +1686,29 @@ static int cluster_update_slot(redisCluster *c) {
     return SUCCESS;
 }
 
+/* Nodes without queued commands never receive EXEC or DISCARD. */
+PHP_REDIS_API void cluster_end_watches(redisCluster *c) {
+    const redisClusterNode *node;
+
+    ZEND_HASH_FOREACH_PTR(c->nodes, node) {
+        if (node == NULL || !node->sock->watching || node->sock->mode == MULTI)
+            continue;
+
+        if (cluster_send_direct(node->sock, ZEND_STRL(RESP_UNWATCH_CMD), TYPE_LINE) < 0)
+            redis_sock_disconnect(node->sock, 1, 1);
+
+        node->sock->watching = 0;
+    } ZEND_HASH_FOREACH_END();
+}
+
 /* Abort any transaction in process, by sending DISCARD to any nodes that
  * have active transactions in progress.  If we can't send DISCARD, we need
  * to disconnect as it would leave us in an undefined state. */
 PHP_REDIS_API int cluster_abort_exec(redisCluster *c) {
     const clusterFoldItem *fi = c->multi_head;
+
+    /* A failed DISCARD can return idle connections to the pool. */
+    cluster_end_watches(c);
 
     /* Loop through our fold items */
     while (fi) {

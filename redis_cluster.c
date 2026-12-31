@@ -2351,7 +2351,7 @@ PHP_METHOD(RedisCluster, exec) {
         if (cluster_slot_master_sock(c, fi->slot)->mode == MULTI) {
             if ( cluster_send_exec(c, fi->slot) < 0) {
                 cluster_disconnect_multi(c);
-                cluster_abort_exec(c);
+                cluster_end_watches(c);
                 CLUSTER_THROW_EXCEPTION("Error processing EXEC across the cluster", 0);
 
                 // Free our queue, reset MULTI state
@@ -2368,6 +2368,7 @@ PHP_METHOD(RedisCluster, exec) {
 
     // MULTI multi-bulk response handler
     cluster_multi_mbulk_resp(INTERNAL_FUNCTION_PARAM_PASSTHRU, c, redis_empty_ctx);
+    cluster_end_watches(c);
 
     // Free our callback queue, any enqueued distributed command context items
     // and reset our MULTI state.
