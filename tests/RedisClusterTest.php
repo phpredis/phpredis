@@ -172,6 +172,91 @@ class Redis_Cluster_Test extends Redis_Test {
         }
     }
 
+    private function keysOnDistinctPrimaries(int $count): array {
+        if (count($this->redis->_masters()) < $count)
+            $this->markTestSkipped("Requires $count primaries");
+
+        $keys = [];
+        $prefix = uniqid('transaction:', true);
+        for ($i = 0; count($keys) < $count && $i < 1000; $i++) {
+            $key = "$prefix:$i";
+            $keys[$this->redis->rawCommand($key, 'CLUSTER', 'MYID')] = $key;
+        }
+        $this->assertEquals($count, count($keys));
+        return array_values($keys);
+    }
+
+    public function testDiscardKeepsConnections() {
+        $class = $this->getRedisClusterClass();
+        $client = new $class(NULL, self::$seeds, 5, 5, false, $this->getAuth());
+        $keys = $this->keysOnDistinctPrimaries(count($client->_masters()));
+        $ids = [];
+        foreach ($keys as $key)
+            $ids[$key] = $client->rawCommand($key, 'CLIENT', 'ID');
+
+        $client->multi();
+        foreach ($keys as $key)
+            $client->set($key, 'queued');
+        $this->assertTrue($client->discard());
+
+        foreach ($ids as $key => $id) {
+            $this->assertEquals($id, $client->rawCommand($key, 'CLIENT', 'ID'));
+            $this->assertFalse($client->get($key));
+        }
+        $client->close();
+    }
+
+    public function testTransactionEndsWatches() {
+        [$watched, $queued] = $this->keysOnDistinctPrimaries(2);
+        $class = $this->getRedisClusterClass();
+        $client = new $class(NULL, self::$seeds, 5, 5, false, $this->getAuth());
+        $id = $client->rawCommand($watched, 'CLIENT', 'ID');
+
+        foreach (['exec' => [true], 'discard' => true] as $end => $result) {
+            $this->assertTrue($client->watch($watched));
+            $client->multi()->set($queued, 'queued');
+            $this->assertEquals($result, $client->$end());
+
+            // The watch on the other primary must not abort the next transaction.
+            $this->assertTrue($this->redis->set($watched, 'changed'));
+            $this->assertEquals([true], $client->multi()->set($watched, 'next')->exec());
+            $this->assertEquals('next', $client->get($watched));
+            $this->assertEquals($id, $client->rawCommand($watched, 'CLIENT', 'ID'));
+        }
+
+        $client->del($watched, $queued);
+        $client->close();
+    }
+
+    public function testCommandAfterLostTransaction() {
+        [$watched, $queued] = $this->keysOnDistinctPrimaries(2);
+        $class = $this->getRedisClusterClass();
+        foreach (['exec', 'discard'] as $end) {
+            $client = new $class(NULL, self::$seeds, 5, 5, false, $this->getAuth());
+            $id = $client->rawCommand($queued, 'CLIENT', 'ID');
+            $this->assertTrue($client->watch($watched));
+            $this->assertEquals($client, $client->multi()->set($queued, 'queued'));
+            $this->assertEquals(1, $this->redis->rawCommand($queued, 'CLIENT', 'KILL', 'ID', (string)$id));
+            usleep(100000);
+
+            if ($end == 'exec') {
+                $this->assertThrowsMatch($client, function ($client) {
+                    $client->exec();
+                }, '/EXEC/');
+            } else {
+                $this->assertTrue($client->discard());
+            }
+            $this->assertEquals(Redis::ATOMIC, $client->getMode());
+
+            $this->assertTrue($this->redis->set($watched, 'changed'));
+            $this->assertEquals(['changed'], $client->multi()->get($watched)->exec());
+            $this->assertTrue($client->set($queued, 'after'));
+            $this->assertEquals('after', $client->get($queued));
+            $client->del($watched, $queued);
+            $client->close();
+        }
+    }
+
     public function testReconnect() {
         $class = $this->getRedisClusterClass();
         $masters = $this->redis->_masters();
