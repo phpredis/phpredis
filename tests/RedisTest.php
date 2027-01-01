@@ -2236,6 +2236,14 @@ class Redis_Test extends TestSuite {
         foreach ($methods as $method) {
             $this->assertEquals(['a', 'b', 'c'], $this->redis->$method('list', ['sort' => 'asc', 'alpha' => true]));
         }
+
+        $this->redis->del('list');
+        $this->redis->rpush('list', 3, 1, 2);
+
+        foreach ($methods as $method) {
+            $this->assertEquals(['1', '2', '3'], $this->redis->$method('list'));
+            $this->assertEquals(['1', '2', '3'], $this->redis->$method('list', null));
+        }
     }
 
     public function testLindex() {
@@ -4028,6 +4036,7 @@ class Redis_Test extends TestSuite {
         }
 
         $this->assertEquals(['a', 'b', 'c'], $this->redis->zDiff(['key']));
+        $this->assertEquals(['a', 'b', 'c'], $this->redis->zDiff(['key'], null));
         $this->assertEquals(['a' => 1.0, 'b' => 1.0, 'c' => 1.0], $this->redis->zDiff(['key'], ['withscores' => true]));
     }
 
@@ -4042,6 +4051,7 @@ class Redis_Test extends TestSuite {
         }
 
         $this->assertEquals(['a', 'b', 'c'], $this->redis->zInter(['key']));
+        $this->assertEquals(['a', 'b', 'c'], $this->redis->zInter(['key'], null, null));
         $this->assertEquals(['a' => 1.0, 'b' => 1.0, 'c' => 1.0], $this->redis->zInter(['key'], null, ['withscores' => true]));
     }
 
@@ -4056,6 +4066,7 @@ class Redis_Test extends TestSuite {
         }
 
         $this->assertEquals(['a', 'b', 'c'], $this->redis->zUnion(['key']));
+        $this->assertEquals(['a', 'b', 'c'], $this->redis->zUnion(['key'], null, null));
         $this->assertEquals(['a' => 1.0, 'b' => 1.0, 'c' => 1.0], $this->redis->zUnion(['key'], null, ['withscores' => true]));
     }
 
@@ -4203,6 +4214,8 @@ class Redis_Test extends TestSuite {
         $this->redis->zAdd('key', 0, 'a', 1, 'b', 2, 'c', 3, 'd', 4, 'e');
         $this->assertEquals(['e' => 4.0], $this->redis->zPopMax('key'));
         $this->assertEquals(['a' => 0.0], $this->redis->zPopMin('key'));
+        $this->assertEquals(['d' => 3.0], $this->redis->zPopMax('key', null));
+        $this->assertEquals(['b' => 1.0], $this->redis->zPopMin('key', null));
 
         // zPopMax with a COUNT argument
         $this->redis->del('key');
@@ -4227,6 +4240,7 @@ class Redis_Test extends TestSuite {
         $this->redis->del('key');
         $this->redis->zAdd('key', 0, 'a', 1, 'b', 2, 'c', 3, 'd', 4, 'e');
         $this->assertInArray($this->redis->zRandMember('key'), ['a', 'b', 'c', 'd', 'e']);
+        $this->assertInArray($this->redis->zRandMember('key', null), ['a', 'b', 'c', 'd', 'e']);
 
         $result = $this->redis->zRandMember('key', ['count' => 3]);
         $this->assertIsArray($result, 3);
@@ -9023,6 +9037,7 @@ class Redis_Test extends TestSuite {
         $r1 = $this->redis->geodist('gk', 'Chico', 'Cupertino');
         $r2 = $this->rawCommandArray('gk', ['geodist', 'gk', 'Chico', 'Cupertino']);
         $this->assertEquals(round($r1, 8), round($r2, 8));
+        $this->assertEquals($r1, $this->redis->geodist('gk', 'Chico', 'Cupertino', null));
 
         $r1 = $this->redis->geodist('gk', 'Chico', 'Cupertino', 'km');
         $r2 = $this->rawCommandArray('gk', ['geodist', 'gk', 'Chico', 'Cupertino', 'km']);
@@ -11569,6 +11584,7 @@ class Redis_Test extends TestSuite {
     public function testCommand() {
         $commands = $this->redis->command();
         $this->assertIsArray($commands);
+        $this->assertIsArray($this->redis->command(null), count($commands));
         $this->assertEquals(count($commands), $this->redis->command('count'));
 
         $info = $this->redis->command('info', 'GET');

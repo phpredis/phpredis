@@ -1216,7 +1216,7 @@ generic_sort_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, int desc,
         Z_PARAM_ZVAL_OR_NULL(zget)
         Z_PARAM_LONG(offset)
         Z_PARAM_LONG(count)
-        Z_PARAM_STR(store)
+        Z_PARAM_STR_OR_NULL(store)
     ZEND_PARSE_PARAMETERS_END_EX(return NULL);
 
     /* Ensure we're sorting something, and we can get context */
@@ -1274,28 +1274,6 @@ generic_sort_cmd(INTERNAL_FUNCTION_PARAMETERS, RedisSock *redis_sock, int desc,
     }
 
     return cmd;
-}
-
-PHP_METHOD(Redis, zPopMax)
-{
-    if (ZEND_NUM_ARGS() == 1) {
-        REDIS_PROCESS_KW_CMD("ZPOPMAX", redis_key_cmd, redis_mbulk_reply_zipped_keys_dbl);
-    } else if (ZEND_NUM_ARGS() == 2) {
-        REDIS_PROCESS_KW_CMD("ZPOPMAX", redis_key_long_cmd, redis_mbulk_reply_zipped_keys_dbl);
-    } else {
-        zend_wrong_param_count();
-    }
-}
-
-PHP_METHOD(Redis, zPopMin)
-{
-    if (ZEND_NUM_ARGS() == 1) {
-        REDIS_PROCESS_KW_CMD("ZPOPMIN", redis_key_cmd, redis_mbulk_reply_zipped_keys_dbl);
-    } else if (ZEND_NUM_ARGS() == 2) {
-        REDIS_PROCESS_KW_CMD("ZPOPMIN", redis_key_long_cmd, redis_mbulk_reply_zipped_keys_dbl);
-    } else {
-        zend_wrong_param_count();
-    }
 }
 
 /* flag : get, set {ATOMIC, MULTI, PIPELINE} */
@@ -2351,6 +2329,8 @@ REDIS_KW_METHOD(zCard, "ZCARD", redis_key_cmd, redis_long_response);
 REDIS_KW_METHOD(zCount, "ZCOUNT", redis_key_str_str_cmd, redis_long_response);
 REDIS_KW_METHOD(zLexCount, "ZLEXCOUNT", redis_gen_zlex_cmd, redis_long_response);
 REDIS_KW_METHOD(zMscore, "ZMSCORE", redis_key_varval_cmd, redis_mbulk_reply_double);
+REDIS_KW_METHOD(zPopMax, "ZPOPMAX", redis_zpop_cmd, redis_mbulk_reply_zipped_keys_dbl);
+REDIS_KW_METHOD(zPopMin, "ZPOPMIN", redis_zpop_cmd, redis_mbulk_reply_zipped_keys_dbl);
 REDIS_KW_METHOD(zRange, "ZRANGE", redis_zrange_cmd, redis_zrange_response);
 REDIS_KW_METHOD(zRangeByLex, "ZRANGEBYLEX", redis_zrangebylex_cmd, redis_sock_read_multibulk_reply);
 REDIS_KW_METHOD(zRangeByScore, "ZRANGEBYSCORE", redis_zrange_cmd, redis_zrange_response);
