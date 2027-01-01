@@ -113,6 +113,8 @@ while (true) {
             $asking[$id] = true;
             $stats['asking']++;
             $reply = "+OK\r\n";
+        } elseif ($args === ['GET', '{foo}:full']) {
+            $reply = "-ERR max number of clients + cluster connections reached\r\n";
         } elseif ($args[0] === 'GET') {
             if ($node === 0) {
                 // The hash tag "foo" belongs to slot 12182.
