@@ -7833,6 +7833,12 @@ void redis_pack_handler(INTERNAL_FUNCTION_PARAMETERS, const RedisSock *redis_soc
         Z_PARAM_ZVAL(zv)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
+    if (Z_TYPE_P(zv) == IS_STRING && redis_sock->serializer == REDIS_SERIALIZER_NONE &&
+        redis_sock->compression == REDIS_COMPRESSION_NONE)
+    {
+        RETURN_STR_COPY(Z_STR_P(zv));
+    }
+
     const int valfree = redis_pack(redis_sock, zv, &val, &len);
     RETVAL_STRINGL(val, len);
     if (valfree) efree(val);
@@ -7908,6 +7914,6 @@ void redis_unpack_handler(INTERNAL_FUNCTION_PARAMETERS, const RedisSock *redis_s
         Z_PARAM_STR(str)
     ZEND_PARSE_PARAMETERS_END_EX(RETURN_FALSE);
 
-    redis_unpack(redis_sock, ZSTR_VAL(str), ZSTR_LEN(str), return_value);
+    redis_unpack_zstr(redis_sock, zend_string_copy(str), return_value);
 }
 /* vim: set tabstop=4 softtabstop=4 expandtab shiftwidth=4: */
