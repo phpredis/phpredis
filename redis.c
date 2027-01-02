@@ -2121,6 +2121,7 @@ PHP_METHOD(Redis, bless) {
 REDIS_METHOD(brpoplpush, redis_brpoplpush_cmd, redis_string_response);
 REDIS_METHOD(client, redis_client_cmd, redis_client_response);
 REDIS_METHOD(command, redis_command_cmd, redis_command_response);
+REDIS_METHOD(commandlog, redis_commandlog_cmd, redis_read_variant_reply);
 REDIS_METHOD(config, redis_config_cmd, redis_config_response);
 REDIS_METHOD(copy, redis_copy_cmd, redis_1_response);
 REDIS_METHOD(decr, redis_decr_cmd, redis_long_response);

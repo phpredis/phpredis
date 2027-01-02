@@ -1172,6 +1172,20 @@ class Redis {
     public function command(?string $opt = null, mixed ...$args): mixed;
 
     /**
+     * Read or reset a Valkey command log (Valkey 8.1 or newer).
+     *
+     * @param string $operation GET, LEN or RESET.
+     * @param string $type      SLOW, LARGE-REQUEST or LARGE-REPLY.
+     * @param int    $count     Maximum entries to return for GET, or -1 for all.
+     *
+     * @return mixed An array of entries for GET, the log length for LEN, true for RESET or false on failure.
+     *
+     * @see https://valkey.io/commands/commandlog-get/
+     * @example $redis->commandlog('get', 'slow', 5);
+     */
+    public function commandlog(string $operation, string $type, int $count = 10): mixed;
+
+    /**
      *  Execute the Redis CONFIG command in a variety of ways.
      *
      *  What the command does in particular depends on the `$operation` qualifier.
