@@ -4916,6 +4916,41 @@ class Redis_Test extends TestSuite {
         }
     }
 
+    public function testUnknownVariantReplyTypeDisconnects() {
+        if ($this->getRedisClass() !== Redis::class)
+            $this->markTestSkipped('Exercises PhpRedis RESP2 reply handling');
+
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertTrue(is_resource($server));
+        [$host, $port] = explode(':', stream_socket_get_name($server, false));
+
+        $commands = [
+            fn ($redis) => $redis->rawCommand('GET', 'key'),
+            fn ($redis) => $redis->eval('return 1'),
+        ];
+
+        try {
+            foreach (['connect', 'pconnect'] as $connect) {
+                foreach ($commands as $command) {
+                    $redis = new Redis();
+                    $this->assertTrue($redis->$connect($host, (int)$port, 1, NULL, 0, 1));
+                    $peer = stream_socket_accept($server, 1);
+                    $this->assertTrue(is_resource($peer));
+
+                    /* The second line would otherwise answer the next command. */
+                    fwrite($peer, "x\r\n+stale\r\n");
+
+                    $this->assertThrowsMatch($redis, $command, '/protocol error/');
+                    $this->assertFalse($redis->isConnected());
+
+                    fclose($peer);
+                }
+            }
+        } finally {
+            fclose($server);
+        }
+    }
+
     /* Preserve 6.3's drain-and-throw behavior so the connection stays aligned. */
     public function testThrowingErrorInsideArrayDrains() {
         if ($this->getRedisClass() !== Redis::class)
